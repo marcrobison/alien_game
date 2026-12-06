@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { G } from './state.js';
 import { emblemTexture, magmaTextures, rand, clamp, lerp } from './util.js';
 import { detailNormal, wornRoughness, eyeTexture } from './textures.js';
@@ -32,6 +33,23 @@ function pivot(parent, x = 0, y = 0, z = 0) {
   return g;
 }
 const cap = (r, len, seg = 8) => new THREE.CapsuleGeometry(r, len, 4, seg);
+// Small deterministic RNG so faceted parts look the same every load. Returns values in [-1, 1].
+const lcg = (seed) => { let s = (seed * 7919 + 104729) % 233280; return () => ((s = (s * 9301 + 49297) % 233280) / 233280 - 0.5) * 2; };
+// Cut-gem solid: convex hull of a chamfered box (half-extents hx, hy, hz) with seeded jitter.
+// top/bot scale the width of the upper/lower half; tipTop/tipBot add a pointed termination.
+function gem(hx, hy, hz, { c = 0.35, top = 1, bot = 1, tipTop = 0, tipBot = 0, jit = 0.08, seed = 1 } = {}) {
+  const r = lcg(seed), j = () => 1 + r() * jit, pts = [];
+  const ex = hx * c, ey = hy * c, ez = hz * c;
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+    const k = sy > 0 ? top : bot;
+    pts.push(new THREE.Vector3(sx * hx * k * j(), sy * (hy - ey) * j(), sz * (hz - ez) * k * j()));
+    pts.push(new THREE.Vector3(sx * (hx - ex) * k * j(), sy * hy * j(), sz * (hz - ez) * k * j()));
+    pts.push(new THREE.Vector3(sx * (hx - ex) * k * j(), sy * (hy - ey) * j(), sz * hz * k * j()));
+  }
+  if (tipTop) pts.push(new THREE.Vector3(0, hy + tipTop, 0));
+  if (tipBot) pts.push(new THREE.Vector3(0, -hy - tipBot, 0));
+  return new ConvexGeometry(pts);
+}
 // Mesh resolution multiplier: builders of big, smooth forms raise it to save triangles.
 let RES = 1;
 // Sculpted (SDF-meshed) body part attached to a rig pivot.
@@ -663,96 +681,140 @@ export function buildVelocirazor() {
 export function buildShardjaw() {
   const root = new THREE.Group();
   const body = pivot(root);
-  // Real refraction: transmissive green crystal with internal absorption
+  // Deep emerald-teal transmissive crystal: flat-shaded so every cut facet catches its own highlight.
   const crystal = new THREE.MeshPhysicalMaterial({
-    color: 0x8affb8, emissive: 0x0b6a32, emissiveIntensity: 0.7, roughness: 0.08, metalness: 0,
-    transmission: 0.9, thickness: 0.9, ior: 1.58, attenuationColor: new THREE.Color(0x0f8a3e), attenuationDistance: 1.6,
-    specularIntensity: 1, flatShading: true, envMap: G.envMap, envMapIntensity: 1.6,
+    color: 0x2fc79c, emissive: 0x04503a, emissiveIntensity: 0.9, roughness: 0.05, metalness: 0,
+    transmission: 0.85, thickness: 1.2, ior: 1.6, attenuationColor: new THREE.Color(0x03684c), attenuationDistance: 0.7,
+    specularIntensity: 1, flatShading: true, envMap: G.envMap, envMapIntensity: 1.4,
   });
-  const crystalDeep = crystal.clone(); crystalDeep.attenuationColor.set(0x085a28); crystalDeep.attenuationDistance = 0.4;
+  const crystalDeep = crystal.clone(); crystalDeep.attenuationColor.set(0x04503e); crystalDeep.attenuationDistance = 0.35;
   const suit = fabric(0x0e1011, 'knit', 4, { sheen: 0.6, sheenColor: new THREE.Color(0x30443a) });
   const white = std(0xe8ece9, { roughness: 0.5 });
   const accent = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 2.2, 0.9) });
   const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 3, 1.8) });
   const crackMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.6, 2.4), transparent: true, opacity: 0 });
-  const oct = (r) => new THREE.OctahedronGeometry(r, 0);
-  // Real crystal habit: hexagonal prism with a six-faced pyramidal termination (base at y=0).
-  const quartz = (r, h, tip = r * 1.6) => {
-    const a = new THREE.CylinderGeometry(r, r * 1.04, h, 6, 1, true).translate(0, h / 2, 0);
-    const b = new THREE.ConeGeometry(r, tip, 6).translate(0, h + tip / 2, 0);
-    for (const g of [a, b]) g.deleteAttribute('uv');
-    return mergeGeometries([a.toNonIndexed(), b.toNonIndexed()]);
-  };
-  const cluster = (parent, x, y, z, scale, tilt) => {
-    for (let k = 0; k < 4; k++) {
-      const q = add(parent, quartz(0.05 * scale * (1 - k * 0.15), 0.18 * scale * (1 - k * 0.2)), crystal, x, y, z);
-      q.rotation.set(tilt[0] + (k - 1.5) * 0.35, k * 1.7, tilt[2] + (k % 2 ? 0.3 : -0.3));
+  // glowing seams where crystal meets suit, and the dim inner cores seen through the big facets
+  const seamMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.25, 1.9, 1.3) });
+  const coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.08, 0.75, 0.5) });
+  const glowPart = (parent, geo, x, y, z, sx = 0.42, sy = 0.6, sz = 0.42) => { const m = add(parent, geo, coreMat, x, y, z, sx, sy, sz); m.castShadow = false; return m; };
+  // jagged closed seam ring (a crack of light) around a part at height y
+  const seam = (parent, y, rx, rz, seed, n = 22) => {
+    const r = lcg(seed), pts = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2, k = 1 + r() * 0.05;
+      pts.push(new THREE.Vector3(Math.cos(a) * rx * k, y + r() * 0.022, Math.sin(a) * rz * k));
     }
+    const m = add(parent, new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true, 'catmullrom', 0), n * 4, 0.0065, 4, true), seamMat);
+    m.castShadow = false;
+    return m;
   };
 
+  // ---- hips & legs: long faceted limbs
   const hips = pivot(body, 0, 1.12, 0);
-  add(hips, oct(0.26), crystal, 0, 0, 0, 1.25, 0.6, 0.85);
-  add(hips, new THREE.CylinderGeometry(0.3, 0.27, 0.22, 6), suit, 0, 0.02, 0);
+  add(hips, gem(0.22, 0.12, 0.16, { bot: 0.65, seed: 1 }), crystal, 0, -0.03, 0);
+  add(hips, new THREE.CylinderGeometry(0.245, 0.225, 0.2, 10), suit, 0, 0.03, 0);
   const legs = [];
   for (const s of [1, -1]) {
-    const L = pivot(hips, s * 0.17, -0.06, 0);
-    add(L, new THREE.CylinderGeometry(0.14, 0.11, 0.55, 6), crystal, 0, -0.27, 0);
-    add(L, oct(0.12), crystalDeep, 0, -0.56, 0.02);
-    add(L, new THREE.CylinderGeometry(0.12, 0.09, 0.45, 6), crystal, 0, -0.8, 0);
-    add(L, oct(0.16), crystalDeep, 0, -1.03, 0.08, 0.9, 0.5, 1.4);
+    const L = pivot(hips, s * 0.14, -0.06, 0);
+    const thigh = gem(0.105, 0.25, 0.11, { top: 1.12, bot: 0.8, seed: 10 + s });
+    add(L, thigh, crystal, 0, -0.26, 0);
+    glowPart(L, thigh, 0, -0.26, 0);
+    add(L, gem(0.08, 0.07, 0.09, { c: 0.45, seed: 12 + s }), crystalDeep, 0, -0.55, 0.03);
+    add(L, gem(0.085, 0.21, 0.09, { top: 0.95, bot: 0.8, seed: 14 + s }), crystal, 0, -0.79, 0);
+    add(L, gem(0.095, 0.055, 0.16, { top: 0.75, c: 0.4, seed: 16 + s }), crystalDeep, 0, -1.01, 0.06);
     legs.push(L);
   }
+
+  // ---- torso: V-tapered crystal yoke under a narrow-waisted suit
   const torso = pivot(hips, 0, 0.05, 0);
-  add(torso, new THREE.CylinderGeometry(0.44, 0.26, 0.85, 6), crystal, 0, 0.48, 0, 1, 1, 0.75);
+  add(torso, gem(0.42, 0.42, 0.24, { top: 1, bot: 0.42, c: 0.28, seed: 20 }), crystal, 0, 0.48, 0);
   // close-fitting suit over the crystal chest: black with sculpted white side sections and green accents
-  const shardSuit = bumpy(union(0.08, ellipsoid([0, 0.5, 0], [0.42, 0.26, 0.28]), ellipsoid([0, 0.27, 0], [0.3, 0.2, 0.23])), 0.004, 14, 91);
+  const shardSuit = bumpy(union(0.08, ellipsoid([0, 0.5, 0], [0.39, 0.25, 0.26]), ellipsoid([0, 0.26, 0], [0.25, 0.2, 0.21])), 0.004, 14, 91);
   part(torso, shardSuit, [-0.5, 0.02, -0.36], [0.5, 0.82, 0.36], 0.014, suit);
   for (const s of [1, -1]) {
-    part(torso, rbox([s * 0.37, 0.44, 0], [0.035, 0.24, 0.17], 0.03, [0, 0, s * 0.2]), [s * 0.37 - 0.15, 0.15, -0.22], [s * 0.37 + 0.15, 0.73, 0.22], 0.012, white, { uv: 'box' });
-    const a = add(torso, new THREE.BoxGeometry(0.02, 0.4, 0.02), accent, s * 0.2, 0.46, surfaceZ(shardSuit, s * 0.2, 0.46));
+    part(torso, rbox([s * 0.375, 0.45, 0], [0.032, 0.22, 0.16], 0.03, [0, 0, s * 0.2]), [s * 0.375 - 0.15, 0.17, -0.22], [s * 0.375 + 0.15, 0.73, 0.22], 0.012, white, { uv: 'box' });
+    const a = add(torso, new THREE.BoxGeometry(0.02, 0.4, 0.02), accent, s * 0.19, 0.46, surfaceZ(shardSuit, s * 0.19, 0.46));
     a.castShadow = false;
   }
   const em = emblem(torso, 0.1, 0, 0.56, surfaceZ(shardSuit, 0, 0.56) + 0.012);
-  for (const s of [1, -1]) { add(torso, oct(0.17), crystal, s * 0.5, 0.84, 0, 1.2, 0.8, 1); cluster(torso, s * 0.52, 0.9, -0.02, 1.2, [-0.3, 0, -s * 0.9]); }
-  // head: angular, strong jaw
-  const head = pivot(torso, 0, 1.0, 0);
-  add(head, oct(0.2), crystal, 0, 0.12, 0, 0.85, 1.35, 0.85);
-  add(head, new THREE.BoxGeometry(0.24, 0.1, 0.2), crystalDeep, 0, -0.04, 0.06);
+  seam(torso, 0.09, 0.235, 0.215, 21);
+  // big cut-stone pauldrons with a glowing core inside
   for (const s of [1, -1]) {
-    add(head, new THREE.TetrahedronGeometry(0.06), crystalDeep, s * 0.1, 0.07, 0.11);
-    const e = add(head, new THREE.BoxGeometry(0.08, 0.016, 0.02), eyeMat, s * 0.065, 0.14, 0.135);
-    e.rotation.z = s * -0.25; e.castShadow = false;
+    const pg = gem(0.2, 0.12, 0.19, { top: 0.72, c: 0.4, seed: 30 + s });
+    const p = add(torso, pg, crystal, s * 0.53, 0.9, 0); p.rotation.z = -s * 0.32;
+    const g = glowPart(torso, pg, s * 0.53, 0.9, 0); g.rotation.z = -s * 0.32;
   }
-  // jagged crest rising from the back of the head and shoulders
+
+  // ---- head: one cut gem with a hard overhanging brow, slit eyes and a squared jaw
+  const head = pivot(torso, 0, 1.0, 0);
+  head.scale.setScalar(1.15);
+  add(head, gem(0.065, 0.08, 0.065, { seed: 59 }), crystalDeep, 0, -0.07, 0);
+  seam(head, -0.11, 0.082, 0.078, 58, 16);
+  // hard planes only: small chamfers, little jitter, everything tapering to edges and points
+  const sharp = { c: 0.12, jit: 0.025 };
+  add(head, gem(0.115, 0.13, 0.125, { ...sharp, top: 0.6, bot: 0.95, tipTop: 0.045, seed: 60 }), crystal, 0, 0.13, -0.01);
+  // squared jaw that narrows hard to a chiselled chin
+  add(head, gem(0.105, 0.05, 0.1, { ...sharp, top: 1.05, bot: 0.55, seed: 62 }), crystalDeep, 0, -0.005, 0.035);
+  const chin = add(head, gem(0.045, 0.022, 0.03, { ...sharp, bot: 0.7, seed: 63 }), crystalDeep, 0, -0.04, 0.09);
+  chin.rotation.x = 0.25;
+  // thin nose ridge
+  add(head, gem(0.013, 0.032, 0.02, { ...sharp, tipBot: 0.01, seed: 64 }), crystalDeep, 0, 0.1, 0.125);
+  for (const s of [1, -1]) {
+    // brow: two slabs meeting low in the middle (a permanent scowl), overhanging the eyes
+    const b = add(head, gem(0.06, 0.022, 0.045, { ...sharp, bot: 0.65, seed: 65 + s }), crystalDeep, s * 0.052, 0.166, 0.1);
+    b.rotation.set(-0.32, 0, s * 0.2);
+    // high cheekbones: flat blades swept down and back along the side of the face
+    const ck = add(head, gem(0.03, 0.018, 0.045, { ...sharp, tipBot: 0.015, seed: 67 + s }), crystalDeep, s * 0.088, 0.08, 0.05);
+    ck.rotation.set(0.25, -s * 0.5, s * 0.45);
+    const e = add(head, new THREE.BoxGeometry(0.07, 0.012, 0.03), eyeMat, s * 0.058, 0.137, 0.118);
+    e.rotation.z = s * 0.2; e.castShadow = false;
+  }
+
+  // ---- spine: a staggered row of shard fins down the back (these break off under sonic damage)
   const crest = [];
-  const crestDefs = [[0, 0.32, -0.08, 0.1, 0.55, -0.5, 0], [0.08, 0.22, -0.12, 0.08, 0.42, -0.7, 0.3], [-0.08, 0.22, -0.12, 0.08, 0.42, -0.7, -0.3],
-    [0.32, -0.12, -0.15, 0.09, 0.5, -0.6, 0.6], [-0.32, -0.12, -0.15, 0.09, 0.5, -0.6, -0.6], [0, 0.0, -0.2, 0.12, 0.7, -0.9, 0]];
-  for (const [x, y, z, r, h, rx, rz] of crestDefs) {
-    const c = add(head, quartz(r * 0.7, h * 0.7, h * 0.3), crystal, x, y, z);
-    c.rotation.set(rx, 0, rz);
-    crest.push(c);
+  for (let i = 0; i < 6; i++) {
+    const k = 1.15 - i * 0.1, side = i % 2 ? 1 : -1;
+    const f = add(torso, gem(0.022, 0.09 * k, 0.06 * k, { tipTop: 0.17 * k, c: 0.3, seed: 70 + i }), crystal,
+      side * 0.035, 0.92 - i * 0.13, -0.2 - (i < 2 ? 0.03 : 0));
+    f.rotation.set(-0.95 - i * 0.05, 0, side * 0.12);
+    crest.push(f);
   }
+
+  // ---- arms: long, ending in oversized faceted gauntlets and three-clawed hands
   const arms = [];
   for (const s of [1, -1]) {
-    const A = pivot(torso, s * 0.56, 0.82, 0);
-    add(A, new THREE.CylinderGeometry(0.11, 0.1, 0.42, 5), crystal, 0, -0.22, 0);
-    const E = pivot(A, 0, -0.46, 0);
-    add(E, new THREE.CylinderGeometry(0.1, 0.12, 0.38, 5), crystal, 0, -0.18, 0);
-    add(E, oct(0.13), crystalDeep, 0, -0.45, 0.02, 0.9, 1.2, 0.8);
-    cluster(E, s * 0.08, -0.15, -0.04, 0.6, [0.4, 0, s * 1.2]);
+    const A = pivot(torso, s * 0.55, 0.82, 0);
+    seam(A, -0.06, 0.098, 0.098, 40 + s, 14);
+    add(A, gem(0.085, 0.24, 0.085, { top: 1.1, bot: 0.85, seed: 41 + s }), crystal, 0, -0.26, 0);
+    const E = pivot(A, 0, -0.5, 0);
+    add(E, gem(0.07, 0.06, 0.075, { c: 0.45, seed: 43 + s }), crystalDeep, 0, -0.01, 0);
+    const gg = gem(0.15, 0.26, 0.14, { top: 0.72, bot: 1.1, c: 0.3, seed: 45 + s });
+    add(E, gg, crystal, 0, -0.27, 0);
+    glowPart(E, gg, 0, -0.27, 0);
+    add(E, gem(0.07, 0.055, 0.08, { c: 0.4, seed: 47 + s }), crystalDeep, 0, -0.6, 0);
+    // two claws on the outer edge of the palm plus an opposed thumb claw; all curl toward the body
+    const claws = [[0, -0.64, -0.035, 0], [0, -0.64, 0.035, 0], [-s * 0.035, -0.6, 0.075, 1]];
+    claws.forEach(([x, y, z, thumb], i) => {
+      const K = pivot(E, x, y, z);
+      K.rotation.set(thumb ? -0.75 : 0, 0, -s * (thumb ? 0.15 : 0.32));
+      add(K, gem(0.022, 0.06, 0.022, { c: 0.4, seed: 50 + i * 3 + s }), crystalDeep, 0, -0.06, 0);
+      const T = pivot(K, 0, -0.12, 0);
+      T.rotation.z = -s * 0.5;
+      add(T, gem(0.019, 0.04, 0.019, { tipBot: 0.06, c: 0.4, seed: 51 + i * 3 + s }), crystal, 0, -0.04, 0);
+    });
     arms.push({ A, E, s });
   }
-  // growable weapons on the right forearm: blade & hammer
-  const blade = add(arms[1].E, oct(0.12), crystal, 0, -0.75, 0.05, 0.5, 4, 0.25);
+  // growable weapons on the right gauntlet: blade & hammer
+  const blade = add(arms[1].E, gem(0.06, 0.09, 0.02, { tipBot: 0.07, c: 0.3, seed: 90 }), crystal, 0, -0.78, 0.05, 1, 4, 1);
   blade.scale.y = 0.001; blade.visible = false;
-  const hammer = pivot(arms[1].E, 0, -0.6, 0);
-  add(hammer, new THREE.CylinderGeometry(0.05, 0.05, 0.4, 5), crystal, 0, -0.1, 0);
-  add(hammer, oct(0.28), crystalDeep, 0, -0.38, 0, 1.6, 0.9, 0.9);
+  const hammer = pivot(arms[1].E, 0, -0.62, 0);
+  add(hammer, gem(0.045, 0.2, 0.045, { seed: 91 }), crystal, 0, -0.1, 0);
+  add(hammer, gem(0.42, 0.22, 0.24, { c: 0.38, seed: 92 }), crystalDeep, 0, -0.38, 0);
   hammer.scale.setScalar(0.001); hammer.visible = false;
   // crack lines (shown as sonic damage accumulates)
   const cracks = [];
-  const crackDefs = [[torso, 0.1, 0.7, 0.31, 0.5], [torso, -0.15, 0.3, 0.3, -0.7], [torso, 0.25, 0.2, 0.25, 1.1], [arms[0].A, 0, -0.2, 0.1, 0.3],
-    [arms[1].A, 0, -0.25, 0.1, -0.4], [legs[0], 0, -0.3, 0.13, 0.6], [legs[1], 0, -0.7, 0.11, -0.5], [head, 0.05, 0.18, 0.15, 0.9]];
+  const crackDefs = [[torso, 0.28, 0.8, 0.2, 0.5], [arms[0].E, 0.02, -0.25, 0.145, -0.7], [arms[1].E, -0.03, -0.3, 0.145, 1.1], [arms[0].A, 0, -0.2, 0.09, 0.3],
+    [arms[1].A, 0, -0.25, 0.09, -0.4], [legs[0], 0, -0.3, 0.12, 0.6], [legs[1], 0, -0.75, 0.095, -0.5], [head, 0.04, 0.08, 0.14, 0.9]];
   for (const [p, x, y, z, rz] of crackDefs) {
     const c = add(p, new THREE.BoxGeometry(0.012, 0.22, 0.012), crackMat, x, y, z);
     c.rotation.z = rz; c.castShadow = false;
@@ -764,7 +826,7 @@ export function buildShardjaw() {
   const r = { phase: 0 };
   return {
     key: 'shard', root, body, emblems: [em.mat], height: 2.3, crystal, crest, arms,
-    handWorld(i, out) { return arms[i].E.localToWorld(out.set(0, -0.45, 0)); },
+    handWorld(i, out) { return arms[i].E.localToWorld(out.set(0, -0.62, 0)); },
     anim(st, dt) {
       const w = walk(r, st, dt, 1.05, 0.55, 0.4);
       legs[0].rotation.x = w.legA; legs[1].rotation.x = -w.legA;
@@ -795,7 +857,10 @@ export function buildShardjaw() {
       crackMat.opacity = clamp(ck * 1.6, 0, 1);
       cracks.forEach((c, i) => { c.visible = ck > i / cracks.length * 0.9; });
       crest.forEach((c, i) => { c.visible = !(st.crestBroken > i); });
-      crystal.emissiveIntensity = 0.7 + (st.prism ? 1.4 + Math.sin(st.t * 20) * 0.3 : 0) + Math.sin(st.t * 1.5) * 0.12;
+      const glow = 0.9 + (st.prism ? 1.4 + Math.sin(st.t * 20) * 0.3 : 0) + Math.sin(st.t * 1.5) * 0.12;
+      crystal.emissiveIntensity = glow; crystalDeep.emissiveIntensity = glow;
+      seamMat.color.setRGB(0.25 * glow, 2.1 * glow, 1.45 * glow);
+      coreMat.color.setRGB(0.09 * glow, 0.8 * glow, 0.55 * glow);
     },
   };
 }
