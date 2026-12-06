@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { G } from './state.js';
 import { V3, rand, pick, clamp, lerp, damp, turnToward, wrapAngle, pointSegDist, dirFromYaw } from './util.js';
 import { ROADS } from './world.js';
+import { detailNormal, wornRoughness } from './textures.js';
 
 const _v = new V3(), _v2 = new V3(), _v3 = new V3();
 
@@ -31,12 +32,12 @@ let M = null;
 function mats() {
   if (M) return M;
   M = {
-    metal: new THREE.MeshStandardMaterial({ color: 0x343844, metalness: 0.75, roughness: 0.38, envMap: G.envMap, envMapIntensity: 0.6 }),
-    dark: new THREE.MeshStandardMaterial({ color: 0x1b1d24, metalness: 0.6, roughness: 0.5 }),
+    metal: new THREE.MeshStandardMaterial({ color: 0x6a717e, metalness: 0.85, roughness: 1, roughnessMap: wornRoughness(256, 0.42), normalMap: detailNormal('metal'), normalScale: new THREE.Vector2(0.6, 0.6) }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x3a3e48, metalness: 0.7, roughness: 1, roughnessMap: wornRoughness(256, 0.55) }),
     accent: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.3, 1.2) }),
     eye: new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.25, 0.2) }),
     tank: new THREE.MeshStandardMaterial({ color: 0x4aa0ff, transparent: true, opacity: 0.6, roughness: 0.05, emissive: 0x103060 }),
-    oil: new THREE.MeshStandardMaterial({ color: 0x0a0a0c, metalness: 0.9, roughness: 0.15 }),
+    oil: new THREE.MeshPhysicalMaterial({ color: 0x0a0a0c, metalness: 0.9, roughness: 0.15, clearcoat: 1, iridescence: 0.6, iridescenceIOR: 1.4 }),
     hbBg: new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.7, depthWrite: false }),
     hbFg: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.25, 0.5), depthWrite: false }),
     tie: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.4, 3) }),

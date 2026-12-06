@@ -32,8 +32,9 @@ export class Crystals {
     this.scene = scene;
     this.list = [];
     this.geo = new THREE.OctahedronGeometry(1, 0);
-    this.mat = new THREE.MeshStandardMaterial({ color: 0x2fe07a, emissive: 0x0b6a32, emissiveIntensity: 0.8, roughness: 0.05, metalness: 0.2,
-      transparent: true, opacity: 0.82, flatShading: true, envMap: G.envMap, envMapIntensity: 2.2 });
+    this.mat = new THREE.MeshPhysicalMaterial({ color: 0x8affb8, emissive: 0x0b6a32, emissiveIntensity: 0.6, roughness: 0.06, metalness: 0,
+      transmission: 0.9, thickness: 1.6, ior: 1.58, attenuationColor: new THREE.Color(0x0f8a3e), attenuationDistance: 1.1,
+      specularIntensity: 1, clearcoat: 1, clearcoatRoughness: 0.02, flatShading: true, envMap: G.envMap, envMapIntensity: 1.8 });
   }
   pillar(x, z, { w = 0.9, h = 3.4, life = 14, hp = 70, solid = true, tilt = null, delay = 0, cage = null } = {}) {
     const m = new THREE.Mesh(this.geo, this.mat);

@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { G } from './state.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { V3, rand, randInt, pick, clamp, facadeTextures, noiseTex, boxWorldUV, canvasTex, lerp } from './util.js';
+import { V3, rand, randInt, pick, clamp, noiseTex, boxWorldUV, canvasTex, lerp } from './util.js';
+import { asphaltSet, sidewalkSet, grassSet, facadeSet, storefrontSet, detailNormal, wornRoughness, leafCard, grassCard, barkSet, waterNormal } from './textures.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 export const ROADS = [-60, 0, 60];
 export const ROAD_HALF = 7;
@@ -12,6 +14,12 @@ export const PLAZA = { minX: -53, maxX: -7, minZ: -53, maxZ: -7 };
 export const POND = { x: 30, z: 30, r: 7.5 };
 export const GRAVEL = { minX: -51, maxX: -37, minZ: -25, maxZ: -9 };
 
+// Explicit back faces (instead of DoubleSide, which flips our custom normals and darkens cards)
+function twoSided(g) {
+  const b = g.clone(), idx = b.index.array;
+  for (let i = 0; i < idx.length; i += 3) { const t = idx[i + 1]; idx[i + 1] = idx[i + 2]; idx[i + 2] = t; }
+  return mergeGeometries([g, b]);
+}
 const inRect = (x, z, r, m = 0) => x >= r.minX - m && x <= r.maxX + m && z >= r.minZ - m && z <= r.maxZ + m;
 const nearRoad = (v) => ROADS.some((r) => Math.abs(v - r) < ROAD_HALF + 2);
 
@@ -32,17 +40,19 @@ export class World {
   // ------------------------------------------------------------------ build
   build() {
     const S = this.scene;
-    // Ground (asphalt)
-    const asphalt = noiseTex('#2b2c30', ['#3a3b40', '#1d1e22', '#45464b'], 5000, 256, 0.5);
-    asphalt.repeat.set(80, 80);
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600).rotateX(-Math.PI / 2),
-      new THREE.MeshStandardMaterial({ map: asphalt, roughness: 0.95 }));
+    // Ground (asphalt): albedo + normal + roughness with glossy puddles
+    const A = asphaltSet();
+    for (const t of [A.map, A.normalMap, A.roughnessMap]) t.repeat.set(30, 30);
+    this.asphaltMat = new THREE.MeshStandardMaterial({ map: A.map, normalMap: A.normalMap, roughnessMap: A.roughnessMap, roughness: 1, normalScale: new THREE.Vector2(0.55, 0.55), envMapIntensity: 1.2 });
+    this.asphalt = A;
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), this.asphaltMat);
     ground.receiveShadow = true;
     S.add(ground);
 
     // Lane markings + crosswalks
-    const dashGeo = new THREE.PlaneGeometry(0.25, 3).rotateX(-Math.PI / 2);
-    const dashMat = new THREE.MeshBasicMaterial({ color: 0xd8c460 });
+    const dashGeo = new THREE.PlaneGeometry(0.15, 3).rotateX(-Math.PI / 2);
+    const paintTex = noiseTex('#d6c25e', ['#a89a50', '#e8d880', '#7a7050'], 900, 64, 0.6);
+    const dashMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: paintTex, roughness: 0.55, polygonOffset: true, polygonOffsetFactor: -1 });
     const dashes = [];
     for (const r of ROADS) {
       for (let t = -118; t < 118; t += 7) {
@@ -54,8 +64,9 @@ export class World {
     const m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), s1 = new V3(1, 1, 1);
     dashes.forEach(([x, z, ry], i) => {
       q.setFromEuler(new THREE.Euler(0, ry, 0));
-      dashIM.setMatrixAt(i, m4.compose(new V3(x, 0.02, z), q, s1));
+      dashIM.setMatrixAt(i, m4.compose(new V3(x, 0.012, z), q, s1));
     });
+    dashIM.receiveShadow = true;
     S.add(dashIM);
     const zebra = [];
     for (const rx of ROADS) for (const rz of ROADS) {
@@ -65,30 +76,33 @@ export class World {
       }
     }
     const zGeo = new THREE.PlaneGeometry(0.8, 2.6).rotateX(-Math.PI / 2);
-    const zIM = new THREE.InstancedMesh(zGeo, new THREE.MeshBasicMaterial({ color: 0xbfc2c4 }), zebra.length);
+    const zIM = new THREE.InstancedMesh(zGeo, new THREE.MeshStandardMaterial({ map: noiseTex('#c9cbcc', ['#8a8c8e', '#e8e8e8', '#6a6a6a'], 900, 64, 0.7), roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1 }), zebra.length);
     zebra.forEach(([x, z, ry], i) => {
       q.setFromEuler(new THREE.Euler(0, ry, 0));
-      zIM.setMatrixAt(i, m4.compose(new V3(x, 0.02, z), q, s1));
+      zIM.setMatrixAt(i, m4.compose(new V3(x, 0.012, z), q, s1));
     });
+    zIM.receiveShadow = true;
     S.add(zIM);
 
-    // Block slabs
-    const concrete = noiseTex('#8d8b86', ['#7a7873', '#a3a19b', '#6d6b66'], 3000, 256, 0.35);
-    concrete.repeat.set(8, 8);
-    const grassTex = noiseTex('#3f6a2c', ['#4e7d35', '#33571f', '#5b8a3d'], 6000, 256, 0.6);
-    grassTex.repeat.set(10, 10);
-    const slabMat = new THREE.MeshStandardMaterial({ map: concrete, roughness: 0.9 });
-    const grassMat = new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1 });
+    // Block slabs: tiled concrete sidewalks, a grass park, granite curbs
+    const SW = sidewalkSet(), GR = grassSet();
+    const slabMat = new THREE.MeshStandardMaterial({ map: SW.map, normalMap: SW.normalMap, roughnessMap: SW.roughnessMap, roughness: 1 });
+    const grassMat = new THREE.MeshStandardMaterial({ map: GR.map, normalMap: GR.normalMap, roughness: 0.95, color: 0xdddddd });
+    this.curbMat = new THREE.MeshStandardMaterial({ map: SW.map, normalMap: SW.normalMap, roughness: 0.75, color: 0xb8b6b0 });
     for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
       const [x0, x1] = SPANS[i], [z0, z1] = SPANS[j];
       const isPark = i === 2 && j === 2;
-      const slab = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, 0.05, z1 - z0), isPark ? grassMat : slabMat);
+      const w = x1 - x0, d = z1 - z0;
+      const slab = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(w, 0.05, d), w, 0.05, d, isPark ? 6 : 4), isPark ? grassMat : slabMat);
       slab.position.set((x0 + x1) / 2, 0.025, (z0 + z1) / 2);
       slab.receiveShadow = true;
       this.addStatic(slab);
+      this.addCurbs(x0, x1, z0, z1);
       if (isPark || (i === 1 && j === 1)) continue;
       this.fillBlock(x0, x1, z0, z1, i === 0 || i === 3 || j === 0 || j === 3);
     }
+    this.addSkyline();
+    this.addTrafficLights();
 
     // Gravel lot in the plaza
     const gravelTex = noiseTex('#7a7064', ['#968a7a', '#5a5248', '#b0a492', '#4a443c'], 9000, 256, 0.9);
@@ -133,37 +147,56 @@ export class World {
     this.statics = [];
   }
 
-  fillBlock(x0, x1, z0, z1, outer) {
-    if (!this.facades) {
-      this.facades = [
-        facadeTextures('#6f6a64', '#3b3a3a', '#24303c', 0.35),
-        facadeTextures('#8a6e5a', '#4a3a30', '#1e2a36', 0.3),
-        facadeTextures('#5d6670', '#2d3238', '#1b2733', 0.4),
-        facadeTextures('#9a9488', '#555048', '#28323c', 0.25),
-      ].map((t) => new THREE.MeshStandardMaterial({ map: t.map, emissiveMap: t.emissiveMap, emissive: 0xffd9a0, emissiveIntensity: 1.6, roughness: 0.85 }));
-      this.roofMat = new THREE.MeshStandardMaterial({ color: 0x3d3e42, roughness: 0.9 });
+  initFacades() {
+    if (this.facades) return;
+    const mk = (style, seed, rough = 1) => {
+      const T = facadeSet(style, seed);
+      return new THREE.MeshStandardMaterial({ map: T.map, normalMap: T.normalMap, roughnessMap: T.roughnessMap, metalnessMap: T.metalnessMap,
+        roughness: rough, metalness: 1, emissiveMap: T.emissiveMap, emissive: 0xffd2a0, emissiveIntensity: 0.9 });
+    };
+    this.facades = [mk('brick', 1), mk('brick', 2), mk('concrete', 3), mk('glass', 4), mk('stone', 5), mk('concrete', 6)];
+    const A = this.asphalt;
+    const cl = (t, r) => { const c = t.clone(); c.repeat.set(r, r); c.needsUpdate = true; return c; };
+    this.roofMat = new THREE.MeshStandardMaterial({ map: cl(A.map, 0.8), normalMap: cl(A.normalMap, 0.8), roughnessMap: cl(A.roughnessMap, 0.8), roughness: 1, color: 0x9a9a9a });
+    this.ledgeMat = new THREE.MeshStandardMaterial({ map: this.curbMat.map, normalMap: this.curbMat.normalMap, color: 0x8d8a84, roughness: 0.8 });
+    this.shops = [];
+    for (let k = 0; k < 8; k++) {
+      const T = storefrontSet(k + 1);
+      const m = new THREE.MeshStandardMaterial({ map: T.map, normalMap: T.normalMap, roughnessMap: T.roughnessMap, metalnessMap: T.metalnessMap, metalness: 1, roughness: 1,
+        emissiveMap: T.emissiveMap, emissive: 0xffffff, emissiveIntensity: 1.3, polygonOffset: true, polygonOffsetFactor: -2 });
+      m.userData.hue = T.hue;
+      this.shops.push(m);
     }
+    this.awnings = [0, 120, 200, 350].map((h) => new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(h / 360, 0.55, 0.3), roughness: 0.85, side: THREE.DoubleSide }));
+  }
+
+  fillBlock(x0, x1, z0, z1, outer) {
+    this.initFacades();
     const inset = 2.5, gap = 5;
     const ix0 = x0 + inset, ix1 = x1 - inset, iz0 = z0 + inset, iz1 = z1 - inset;
     const mx = (ix0 + ix1) / 2 + rand(-4, 4), mz = (iz0 + iz1) / 2 + rand(-4, 4);
     const lots = [[ix0, mx - gap / 2, iz0, mz - gap / 2], [mx + gap / 2, ix1, iz0, mz - gap / 2], [ix0, mx - gap / 2, mz + gap / 2, iz1], [mx + gap / 2, ix1, mz + gap / 2, iz1]];
-    // Occasionally merge into one big tower
     if (!outer && Math.random() < 0.25) {
-      const h = rand(30, 48);
-      this.addBuilding(ix0 + 2, ix1 - 2, iz0 + 2, iz1 - 2, h, pick(this.facades));
+      this.addSnapped(ix0 + 2, ix1 - 2, iz0 + 2, iz1 - 2, rand(30, 48));
       return;
     }
     let empty = 0;
     for (const [a, b, c, d] of lots) {
       if (empty < 1 && Math.random() < 0.18) { empty++; this.addAlleyStuff(a, b, c, d); continue; }
-      const h = outer ? rand(24, 62) : rand(10, 34);
-      this.addBuilding(a, b, c, d, h, pick(this.facades));
+      this.addSnapped(a, b, c, d, outer ? rand(24, 62) : rand(10, 34));
     }
+  }
+  // Snap footprint and height to the 4 m facade bay so windows never get cut.
+  addSnapped(a, b, c, d, h) {
+    const cx = (a + b) / 2, cz = (c + d) / 2;
+    const w = Math.max(8, Math.floor((b - a) / 4) * 4), dd = Math.max(8, Math.floor((d - c) / 4) * 4);
+    h = Math.max(8, Math.round(h / 4) * 4);
+    return this.addBuilding(cx - w / 2, cx + w / 2, cz - dd / 2, cz + dd / 2, h, pick(this.facades));
   }
 
   addBuilding(minX, maxX, minZ, maxZ, h, sideMat, plain = false) {
     const w = maxX - minX, d = maxZ - minZ;
-    const geo = boxWorldUV(new THREE.BoxGeometry(w, h, d), w, h, d, 32);
+    const geo = boxWorldUV(new THREE.BoxGeometry(w, h, d), w, h, d, plain ? 4 : 16);
     const mats = plain ? sideMat : [sideMat, sideMat, this.roofMat, this.roofMat, sideMat, sideMat];
     const mesh = new THREE.Mesh(geo, mats);
     mesh.position.set((minX + maxX) / 2, h / 2, (minZ + maxZ) / 2);
@@ -172,20 +205,121 @@ export class World {
     const b = { minX, maxX, minZ, maxZ, h, mesh };
     this.buildings.push(b);
     if (!plain) {
-      // roof ledge + clutter
-      const ledge = new THREE.Mesh(new THREE.BoxGeometry(w + 0.6, 0.5, d + 0.6), this.roofMat);
-      ledge.position.set(mesh.position.x, h + 0.05, mesh.position.z);
-      ledge.castShadow = true;
-      this.addStatic(ledge);
-      for (let k = 0; k < randInt(1, 3); k++) {
-        this.acMat = this.acMat || new THREE.MeshStandardMaterial({ color: 0x77797d, metalness: 0.5, roughness: 0.5 });
+      const cx = mesh.position.x, cz = mesh.position.z;
+      // parapet: four thin walls rather than a slab
+      const pw = 0.35, ph = 1.1;
+      for (const [sx, sz, lx, lz] of [[0, -1, w + pw * 2, pw], [0, 1, w + pw * 2, pw], [-1, 0, pw, d], [1, 0, pw, d]]) {
+        const lw = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(lx, ph, lz), lx, ph, lz, 4), this.ledgeMat);
+        lw.position.set(cx + sx * (w / 2 + pw / 2), h + ph / 2, cz + sz * (d / 2 + pw / 2));
+        lw.castShadow = true; lw.receiveShadow = true;
+        this.addStatic(lw);
+      }
+      // cornice band between ground floor and the rest
+      const cb = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(w + 0.3, 0.35, d + 0.3), w, 0.35, d, 4), this.ledgeMat);
+      cb.position.set(cx, 4.7, cz); cb.castShadow = true; cb.receiveShadow = true;
+      this.addStatic(cb);
+      this.acMat = this.acMat || new THREE.MeshStandardMaterial({ color: 0x9a9ca0, metalness: 0.7, roughness: 0.45, normalMap: detailNormal('metal'), roughnessMap: wornRoughness(256, 0.5) });
+      for (let k = 0; k < randInt(1, 4); k++) {
         const ac = new THREE.Mesh(new THREE.BoxGeometry(rand(1.5, 3), rand(1, 2), rand(1.5, 3)), this.acMat);
         ac.position.set(rand(minX + 2, maxX - 2), h + 0.6, rand(minZ + 2, maxZ - 2));
         ac.castShadow = true;
         this.addStatic(ac);
       }
+      if (Math.random() < 0.4) { // water tower / stair bulkhead
+        const bh = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(3, 3, 3), 3, 3, 3, 4), this.ledgeMat);
+        bh.position.set(rand(minX + 2.5, maxX - 2.5), h + 1.5, rand(minZ + 2.5, maxZ - 2.5)); bh.castShadow = true;
+        this.addStatic(bh);
+      }
+      this.addStorefronts(minX, maxX, minZ, maxZ);
     }
     return b;
+  }
+
+  // Ground-floor shops: 8 m bays with signs, lit windows and awnings on every face.
+  addStorefronts(minX, maxX, minZ, maxZ) {
+    const H = 4.5, off = 0.04;
+    const faces = [
+      { len: maxX - minX, o: [minX, minZ - off], dir: [1, 0], ry: Math.PI },
+      { len: maxX - minX, o: [maxX, maxZ + off], dir: [-1, 0], ry: 0 },
+      { len: maxZ - minZ, o: [minX - off, maxZ], dir: [0, -1], ry: -Math.PI / 2 },
+      { len: maxZ - minZ, o: [maxX + off, minZ], dir: [0, 1], ry: Math.PI / 2 },
+    ];
+    // planes face +z by default; ry rotates them outward
+    for (const f of faces) {
+      const n = Math.floor(f.len / 8);
+      const margin = (f.len - n * 8) / 2;
+      for (let k = 0; k < n; k++) {
+        if (Math.random() < 0.15) continue; // leave a plain bay now and then
+        const t = margin + k * 8 + 4;
+        // right-to-left along the face as seen from outside
+        const x = f.o[0] + f.dir[0] * t, z = f.o[1] + f.dir[1] * t;
+        const mat = pick(this.shops);
+        const pl = new THREE.Mesh(new THREE.PlaneGeometry(8, H), mat);
+        pl.position.set(x, H / 2 + 0.05, z); pl.rotation.y = f.ry;
+        pl.receiveShadow = true;
+        this.addStatic(pl);
+        if (Math.random() < 0.55) {
+          const aw = new THREE.Mesh(new THREE.PlaneGeometry(7.4, 1.6), pick(this.awnings));
+          const nx = Math.sin(f.ry), nz = Math.cos(f.ry);
+          aw.position.set(x + nx * 0.7, H - 0.55, z + nz * 0.7);
+          aw.rotation.set(0, f.ry, 0, 'YXZ'); aw.rotateX(-1.0);
+          aw.castShadow = true; aw.receiveShadow = true;
+          this.addStatic(aw);
+        }
+      }
+    }
+  }
+
+  addCurbs(x0, x1, z0, z1) {
+    const h = 0.16, t = 0.3;
+    for (const [cx, cz, lx, lz] of [[(x0 + x1) / 2, z0, x1 - x0 + t, t], [(x0 + x1) / 2, z1, x1 - x0 + t, t], [x0, (z0 + z1) / 2, t, z1 - z0], [x1, (z0 + z1) / 2, t, z1 - z0]]) {
+      const c = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(lx, h, lz), lx, h, lz, 4), this.curbMat);
+      c.position.set(cx, h / 2, cz); c.receiveShadow = true;
+      this.addStatic(c);
+    }
+  }
+
+  // Distant city ring: no collision, no shadows, fades into the haze.
+  addSkyline() {
+    this.initFacades();
+    for (let k = 0; k < 90; k++) {
+      const a = (k / 90) * Math.PI * 2 + rand(-0.02, 0.02), r = rand(150, 250);
+      const w = randInt(3, 7) * 4, d = randInt(3, 7) * 4, h = randInt(8, 30) * 4;
+      const m = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(w, h, d), w, h, d, 16), pick(this.facades));
+      m.position.set(Math.cos(a) * r, h / 2, Math.sin(a) * r);
+      m.rotation.y = -a;
+      this.addStatic(m);
+    }
+  }
+
+  addTrafficLights() {
+    const metal = new THREE.MeshStandardMaterial({ color: 0x2e3236, metalness: 0.8, roughness: 0.45, roughnessMap: wornRoughness(256, 0.5) });
+    const red = new THREE.MeshStandardMaterial({ color: 0x300000, emissive: 0xff2a10, emissiveIntensity: 3 });
+    const green = new THREE.MeshStandardMaterial({ color: 0x002010, emissive: 0x20ff80, emissiveIntensity: 3 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.4 });
+    for (const rx of ROADS) for (const rz of ROADS) {
+      for (const [sx, sz] of [[1, -1], [-1, 1]]) {
+        const x = rx + sx * (ROAD_HALF + 1.2), z = rz + sz * (ROAD_HALF + 1.2);
+        if (inRect(x, z, PARK)) continue;
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.6, 8), metal);
+        pole.position.set(x, 2.8, z); pole.castShadow = true; this.addStatic(pole);
+        // mast arm over the road along x
+        const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 5, 6).rotateZ(Math.PI / 2), metal);
+        arm.position.set(x - sx * 2.5, 5.4, z); arm.castShadow = true; this.addStatic(arm);
+        for (const [hx, hz, ry] of [[x - sx * 4.6, z, sz > 0 ? 0 : Math.PI], [x, z - sz * 0.35, sz > 0 ? Math.PI : 0]]) {
+          const hy = hx === x ? 3.4 : 4.6;
+          const box = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.2, 0.36), dark);
+          box.position.set(hx, hy, hz); box.rotation.y = ry; box.castShadow = true; this.addStatic(box);
+          const nz = Math.cos(ry), nx = Math.sin(ry);
+          const lit = Math.random() < 0.5;
+          for (const [dy, m] of [[0.36, lit ? red : dark], [-0.36, lit ? dark : green]]) {
+            const l = new THREE.Mesh(new THREE.CircleGeometry(0.12, 12), m);
+            l.position.set(hx + nx * 0.19, hy + dy, hz + nz * 0.19); l.rotation.y = ry;
+            this.addStatic(l);
+          }
+        }
+      }
+    }
   }
 
   addAlleyStuff(a, b, c, d) {
@@ -215,28 +349,59 @@ export class World {
     rim.position.set(POND.x, 0.15, POND.z); rim.receiveShadow = true; S.add(rim);
     const floor = new THREE.Mesh(new THREE.CircleGeometry(POND.r, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x1b3a40 }));
     floor.position.set(POND.x, 0.06, POND.z); S.add(floor);
-    this.waterMat = new THREE.MeshStandardMaterial({ color: 0x3a8fc8, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.78, emissive: 0x0a2a40 });
+    this.waterNrm = waterNormal(); this.waterNrm.repeat.set(3, 3);
+    this.waterMat = new THREE.MeshPhysicalMaterial({ color: 0x1d4a58, roughness: 0.04, metalness: 0, transparent: true, opacity: 0.86, emissive: 0x06202c,
+      normalMap: this.waterNrm, normalScale: new THREE.Vector2(0.35, 0.35), ior: 1.33, specularIntensity: 1, envMapIntensity: 1.4 });
     const water = new THREE.Mesh(new THREE.CircleGeometry(POND.r, 48).rotateX(-Math.PI / 2), this.waterMat);
     water.position.set(POND.x, 0.24, POND.z); S.add(water);
     const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 1.1, 1.6, 10), new THREE.MeshStandardMaterial({ color: 0xa8a296, roughness: 0.7 }));
     ped.position.set(POND.x, 0.8, POND.z); ped.castShadow = true; S.add(ped);
     this.trees.push({ x: POND.x, z: POND.z, r: 1.2, h: 1.6 });
 
-    // Trees
-    const trunkGeo = new THREE.CylinderGeometry(0.18, 0.28, 2.6, 6);
-    const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5a3f2a, roughness: 1 });
-    const leafGeo = new THREE.IcosahedronGeometry(1.7, 0);
-    const leafMats = [0x3f7a35, 0x4a8a3a, 0x356a2e].map((c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.9, flatShading: true }));
+    // Trees: bark trunk + branches, canopy of alpha-tested leaf cards with spherical normals
+    const bark = barkSet();
+    const trunkMat = new THREE.MeshStandardMaterial({ map: bark.map, normalMap: bark.normalMap, roughness: 0.95 });
+    const leafMats = [1, 2, 3].map((k) => new THREE.MeshStandardMaterial({ map: leafCard(k), alphaTest: 0.45, alphaToCoverage: true, roughness: 0.75,
+      color: new THREE.Color().setHSL(0.25 + k * 0.01, 0.25, 0.75) }));
     const addTree = (x, z) => {
-      const t = new THREE.Mesh(trunkGeo, trunkMat); t.position.set(x, 1.3, z); t.castShadow = true; this.addStatic(t);
-      const l = new THREE.Mesh(leafGeo, pick(leafMats)); l.position.set(x, 3.4, z); l.scale.set(1, 1.15, 1); l.rotation.y = rand(0, 6); l.castShadow = true; this.addStatic(l);
-      const l2 = new THREE.Mesh(leafGeo, pick(leafMats)); l2.position.set(x + rand(-0.6, 0.6), 4.5, z + rand(-0.6, 0.6)); l2.scale.setScalar(0.65); l2.castShadow = true; this.addStatic(l2);
+      const th = rand(2.6, 3.4), sc = rand(0.85, 1.2);
+      const t = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * sc, 0.3 * sc, th, 8, 1).translate(0, th / 2, 0), trunkMat);
+      t.position.set(x, 0, z); t.castShadow = true; this.addStatic(t);
+      for (let k = 0; k < 3; k++) {
+        const br = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.11, 1.8, 5).translate(0, 0.9, 0), trunkMat);
+        br.position.set(x, th - 0.4 - k * 0.3, z); br.rotation.set(rand(0.5, 0.9), k * 2.1 + rand(-0.3, 0.3), 0, 'YXZ');
+        br.castShadow = true; this.addStatic(br);
+      }
+      const cy = th + 1.4 * sc, R = 2.1 * sc;
+      const cards = [];
+      for (let k = 0; k < 34; k++) {
+        const u = rand(-1, 1), ph = rand(0, 6.283), rr = Math.cbrt(rand(0.15, 1)) * R, sq = Math.sqrt(1 - u * u);
+        const px = Math.cos(ph) * sq * rr, py = u * rr * 0.8, pz = Math.sin(ph) * sq * rr;
+        const g = new THREE.PlaneGeometry(1.7 * sc, 1.7 * sc);
+        g.rotateZ(rand(0, 6.28)); g.rotateX(rand(-1.2, 1.2)); g.rotateY(rand(0, 6.28));
+        g.translate(px, py, pz);
+        // spherical normals: the canopy shades like a soft volume, not random cards
+        const pos = g.attributes.position, nrm = g.attributes.normal;
+        for (let i = 0; i < pos.count; i++) { const v = new V3(pos.getX(i), pos.getY(i) * 1.2, pos.getZ(i)).normalize(); nrm.setXYZ(i, v.x, v.y, v.z); }
+        cards.push(twoSided(g));
+      }
+      const canopy = new THREE.Mesh(mergeGeometries(cards), pick(leafMats));
+      canopy.position.set(x, cy, z); canopy.castShadow = true; canopy.receiveShadow = true;
+      this.addStatic(canopy);
       this.trees.push({ x, z, r: 0.5, h: 5 });
     };
     for (let k = 0; k < 16; k++) {
       let x, z;
       do { x = rand(PARK.minX + 3, PARK.maxX - 3); z = rand(PARK.minZ + 3, PARK.maxZ - 3); } while (Math.hypot(x - POND.x, z - POND.z) < POND.r + 4);
       addTree(x, z);
+    }
+    // street trees along sidewalks
+    for (const r of ROADS) for (let t = -112; t <= 112; t += 12.5) {
+      if (ROADS.some((q) => Math.abs(t - q) < 14)) continue;
+      for (const [x, z] of [[r - ROAD_HALF - 2.2, t], [t, r + ROAD_HALF + 2.2]]) {
+        if (inRect(x, z, PARK, 1) || this.pointInBuilding(new V3(x, 1, z)) || Math.random() < 0.35) continue;
+        addTree(x, z);
+      }
     }
     // Benches
     const benchMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2e, roughness: 0.8 });
@@ -248,9 +413,11 @@ export class World {
     }
 
     // Grass tufts (instanced, recolourable: they brown near Cinderskull, flatten in Velocirazor's wake)
-    const N = 1800;
-    const geo = new THREE.ConeGeometry(0.09, 0.5, 3).translate(0, 0.25, 0);
-    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1 });
+    const N = 2600;
+    const quads = [0, 1, 2].map((k) => new THREE.PlaneGeometry(0.7, 0.55).translate(0, 0.27, 0).rotateY((k * Math.PI) / 3));
+    const geo = twoSided(mergeGeometries(quads));
+    { const n = geo.attributes.normal; for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0); }
+    const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: grassCard(), alphaTest: 0.4, alphaToCoverage: true, roughness: 0.9 });
     const im = new THREE.InstancedMesh(geo, mat, N);
     this.grass = { im, N, x: new Float32Array(N), z: new Float32Array(N), s: new Float32Array(N), ry: new Float32Array(N),
       brown: new Float32Array(N), tilt: new Float32Array(N), tiltDir: new Float32Array(N), base: [], dirty: new Set() };
@@ -259,7 +426,7 @@ export class World {
       let x, z;
       do { x = rand(PARK.minX + 0.5, PARK.maxX - 0.5); z = rand(PARK.minZ + 0.5, PARK.maxZ - 0.5); } while (Math.hypot(x - POND.x, z - POND.z) < POND.r + 0.8);
       gr.x[i] = x; gr.z[i] = z; gr.s[i] = rand(0.7, 1.4); gr.ry[i] = rand(0, 6.28);
-      gr.base.push(new THREE.Color().setHSL(rand(0.26, 0.32), rand(0.45, 0.6), rand(0.24, 0.34)));
+      gr.base.push(new THREE.Color().setHSL(rand(0.2, 0.28), rand(0.35, 0.5), rand(0.32, 0.45)));
       this.setTuft(i);
     }
     im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true;
@@ -282,7 +449,7 @@ export class World {
   buildProps() {
     const S = this.scene;
     // Street lamps
-    const poleMat = new THREE.MeshStandardMaterial({ color: 0x2c2f33, metalness: 0.6, roughness: 0.4 });
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x2c2f33, metalness: 0.8, roughness: 0.5, roughnessMap: wornRoughness(256, 0.5) });
     const lampMat = new THREE.MeshStandardMaterial({ color: 0xffe0a0, emissive: 0xffd08a, emissiveIntensity: 4 });
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 6, 6);
     for (const r of ROADS) for (let t = -100; t <= 100; t += 25) {
@@ -333,13 +500,17 @@ export class World {
 
   addCar(x, z, rot, color) {
     const g = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({ color, metalness: 0.5, roughness: 0.35 });
+    const bodyMat = new THREE.MeshPhysicalMaterial({ color, metalness: 0.55, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 1.2 });
     if (!this._carShared) {
       this._carShared = {
-        body: new THREE.BoxGeometry(2.0, 0.75, 4.3), cabin: new THREE.BoxGeometry(1.75, 0.62, 2.3),
+        body: new RoundedBoxGeometry(2.0, 0.75, 4.3, 3, 0.2), cabin: new RoundedBoxGeometry(1.75, 0.66, 2.3, 3, 0.22),
         wheel: new THREE.CylinderGeometry(0.38, 0.38, 0.3, 12).rotateZ(Math.PI / 2),
-        glass: new THREE.MeshStandardMaterial({ color: 0x1a2430, metalness: 0.8, roughness: 0.15 }),
-        tire: new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.9 }),
+        glass: new THREE.MeshPhysicalMaterial({ color: 0x0c1218, metalness: 0.1, roughness: 0.03, clearcoat: 1, envMapIntensity: 1.6 }),
+        tire: new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.85 }),
+        rim: new THREE.MeshStandardMaterial({ color: 0xb8bcc0, metalness: 1, roughness: 0.25 }),
+        hub: new THREE.CylinderGeometry(0.24, 0.24, 0.32, 12).rotateZ(Math.PI / 2),
+        bumper: new THREE.MeshStandardMaterial({ color: 0x202224, roughness: 0.6 }),
+        bump: new RoundedBoxGeometry(2.04, 0.22, 0.25, 2, 0.08),
         head: new THREE.MeshStandardMaterial({ color: 0xfff4d0, emissive: 0xfff0c0, emissiveIntensity: 2 }),
         tail: new THREE.MeshStandardMaterial({ color: 0x600000, emissive: 0xff2020, emissiveIntensity: 1.5 }),
         lamp: new THREE.BoxGeometry(0.4, 0.15, 0.05),
@@ -351,10 +522,12 @@ export class World {
     if (!C.wheels) {
       const at = (geo, pts) => mergeGeometries(pts.map(([x, y, z]) => geo.clone().translate(x, y, z)));
       C.wheels = at(C.wheel, [[-0.95, 0.38, 1.35], [0.95, 0.38, 1.35], [-0.95, 0.38, -1.35], [0.95, 0.38, -1.35]]);
+      C.hubs = at(C.hub, [[-0.95, 0.38, 1.35], [0.95, 0.38, 1.35], [-0.95, 0.38, -1.35], [0.95, 0.38, -1.35]]);
+      C.bumps = at(C.bump, [[0, 0.45, 2.15], [0, 0.45, -2.15]]);
       C.heads = at(C.lamp, [[-0.65, 0.8, 2.16], [0.65, 0.8, 2.16]]);
       C.tails = at(C.lamp, [[-0.65, 0.8, -2.16], [0.65, 0.8, -2.16]]);
     }
-    g.add(new THREE.Mesh(C.wheels, C.tire), new THREE.Mesh(C.heads, C.head), new THREE.Mesh(C.tails, C.tail));
+    g.add(new THREE.Mesh(C.wheels, C.tire), new THREE.Mesh(C.hubs, C.rim), new THREE.Mesh(C.bumps, C.bumper), new THREE.Mesh(C.heads, C.head), new THREE.Mesh(C.tails, C.tail));
     g.position.set(x, 0, z); g.rotation.y = rot;
     this.scene.add(g);
     const car = { group: g, pos: g.position, rot, bodyMat, state: 'parked', vel: new V3(), spin: new V3(), hp: 100 };
@@ -773,6 +946,7 @@ export class World {
     // fountain
     if (Math.random() < 0.8) fx.water(new V3(POND.x, 1.7, POND.z), 2, { x: 0, y: 5, z: 0 }, 1.2);
     this.waterMat.emissiveIntensity = 0.8 + Math.sin(G.time * 2) * 0.2;
+    this.waterNrm.offset.set(G.time * 0.02, G.time * 0.013);
 
     // grass recovering from wind / applying colour
     const gr = this.grass;

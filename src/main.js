@@ -3,7 +3,9 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { Sky } from 'three/addons/objects/Sky.js';
 import { G } from './state.js';
 import { Input } from './input.js';
 import { Sfx } from './audio.js';
@@ -17,12 +19,14 @@ import { Watch } from './watch.js';
 import { V3, clamp, damp, dirFromYaw } from './util.js';
 
 const canvas = document.getElementById('game');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+// MSAA happens in the composer's render target, so the default framebuffer needs none.
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
+const PR_MAX = Math.min(devicePixelRatio, 1.25);
+renderer.setPixelRatio(PR_MAX);
 renderer.setSize(innerWidth, innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMapping = THREE.AgXToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 
@@ -30,35 +34,47 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(65, innerWidth / innerHeight, 0.1, 900);
 G.scene = scene; G.camera = camera; G.renderer = renderer;
 
-// environment map for crystal & metal reflections
-const pmrem = new THREE.PMREMGenerator(renderer);
-G.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-
-// dusk sky
-const skyMat = new THREE.ShaderMaterial({
-  side: THREE.BackSide, depthWrite: false, fog: false,
-  uniforms: { top: { value: new THREE.Color(0x1a2a52) }, mid: { value: new THREE.Color(0xd77a55) }, bot: { value: new THREE.Color(0x3a2a35) } },
-  vertexShader: 'varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-  fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bot; varying vec3 vP;
-    void main(){ float h = vP.y; vec3 c = h > 0.0 ? mix(mid, top, pow(clamp(h*1.6,0.0,1.0), 0.6)) : mix(mid, bot, clamp(-h*4.0,0.0,1.0));
-    float sun = pow(max(dot(normalize(vP), normalize(vec3(0.6,0.12,-0.75))), 0.0), 220.0);
-    gl_FragColor = vec4(c + vec3(1.6,1.0,0.6)*sun*2.0, 1.0); }`,
-});
-const sky = new THREE.Mesh(new THREE.SphereGeometry(700, 32, 16), skyMat);
+// ------------------------------------------------------------------ atmosphere
+// Physical sky with a low golden-hour sun. The same sky (plus a dark ground) is
+// prefiltered into the scene environment so every PBR surface reflects it.
+const SUN_DIR = new V3(0.55, 0.56, -0.72).normalize();
+const SUN_OFF = SUN_DIR.clone().multiplyScalar(140);
+function makeSky(gain = 1) {
+  const s = new Sky();
+  if (gain !== 1) s.material.fragmentShader = s.material.fragmentShader.replace('gl_FragColor = vec4( retColor, 1.0 );', `gl_FragColor = vec4( retColor * ${gain.toFixed(3)}, 1.0 );`);
+  s.scale.setScalar(800);
+  const u = s.material.uniforms;
+  u.turbidity.value = 5; u.rayleigh.value = 1.4; u.mieCoefficient.value = 0.0055; u.mieDirectionalG.value = 0.86;
+  u.sunPosition.value.copy(SUN_DIR);
+  return s;
+}
+const sky = makeSky();
 scene.add(sky);
-scene.fog = new THREE.Fog(0x8a6670, 70, 300);
+const pmrem = new THREE.PMREMGenerator(renderer);
+{
+  const envScene = new THREE.Scene();
+  envScene.add(makeSky(0.5)); // dimmer sky light so sun/shade contrast reads
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(400, 32).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x2c2724 }));
+  ground.position.y = -2;
+  envScene.add(ground);
+  G.envMap = pmrem.fromScene(envScene, 0, 0.1, 1000).texture;
+  scene.environment = G.envMap;
+}
+// haze matched to the horizon
+const HAZE = new THREE.Color(0xb59a8c);
+scene.fog = new THREE.FogExp2(HAZE, 0.0042);
 
-const hemi = new THREE.HemisphereLight(0xa8b8ff, 0x4a3a30, 1.1);
+const hemi = new THREE.HemisphereLight(0x9fb4e0, 0x3a3028, 0.15);
 scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xffc49a, 2.6);
+const sun = new THREE.DirectionalLight(0xffcf9e, 4.6);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 const sc = sun.shadow.camera;
-sc.left = -55; sc.right = 55; sc.top = 55; sc.bottom = -55; sc.near = 1; sc.far = 300;
-sun.shadow.bias = -0.0005;
-sun.shadow.normalBias = 0.04;
+sc.left = -48; sc.right = 48; sc.top = 48; sc.bottom = -48; sc.near = 1; sc.far = 320;
+sun.shadow.bias = -0.0003;
+sun.shadow.normalBias = 0.03;
+sun.shadow.radius = 2;
 scene.add(sun, sun.target);
-const SUN_OFF = new V3(70, 60, -85);
 
 // systems
 G.audio = Sfx;
@@ -74,18 +90,69 @@ Input.init(canvas);
 G.hud.setForm('Kid', FORMS.boy.color);
 G.hud.setAbilities([{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }]);
 
-// post
-const composer = new EffectComposer(renderer);
+// ------------------------------------------------------------------ post
+// HDR + MSAA render target -> GTAO -> bloom -> tone map -> film grade
+const rt = new THREE.WebGLRenderTarget(innerWidth * renderer.getPixelRatio(), innerHeight * renderer.getPixelRatio(), { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.75, 0.45, 0.92);
+// AO ignores particles, transparent FX, alpha-cut foliage and the sky
+GTAOPass.prototype.overrideVisibility = function () {
+  const cache = this._visibilityCache;
+  this.scene.traverse((o) => {
+    cache.set(o, o.visible);
+    const m = o.material;
+    if (o.isPoints || o.isLine || o === sky || (m && !Array.isArray(m) && (m.transparent || m.alphaTest > 0))) o.visible = false;
+  });
+};
+// AO at half resolution: the denoise pass hides it and it costs a quarter as much
+const gtao = new GTAOPass(scene, camera, innerWidth >> 1, innerHeight >> 1);
+gtao.setSize = (w, h) => GTAOPass.prototype.setSize.call(gtao, Math.max(1, w >> 1), Math.max(1, h >> 1));
+gtao.updateGtaoMaterial({ radius: 1.4, distanceExponent: 1.6, thickness: 2.5, scale: 1.25, samples: 8, distanceFallOff: 1 });
+gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 4, rings: 2, samples: 8 });
+gtao.blendIntensity = 0.9;
+composer.addPass(gtao);
+const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.55, 0.5, 0.95);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
+const grade = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(innerWidth, innerHeight) }, uCA: { value: 0.0012 }, uGrain: { value: 0.035 }, uVig: { value: 0.32 } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime, uCA, uGrain, uVig; uniform vec2 uRes; varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+    void main(){
+      vec2 d = vUv - 0.5; float r2 = dot(d, d);
+      vec2 o = d * uCA * (0.4 + r2 * 4.0);
+      vec3 c = vec3(texture2D(tDiffuse, vUv + o).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - o).b);
+      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c = mix(vec3(l), c, 1.08);
+      c += vec3(0.012, 0.004, -0.006) * smoothstep(0.4, 1.0, l) - vec3(0.004, -0.002, -0.01) * (1.0 - smoothstep(0.0, 0.35, l));
+      c = c * 0.985 + 0.012;
+      c *= 1.0 - uVig * smoothstep(0.12, 0.75, r2 * 1.6);
+      c += (h(vUv * uRes + fract(uTime) * 91.7) - 0.5) * uGrain;
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+composer.addPass(grade);
+
+// Quality toggle for weaker GPUs: O switches High / Low
+let quality = 'high';
+function setQuality(q) {
+  quality = q;
+  gtao.enabled = q === 'high';
+  const n = q === 'high' ? 2048 : 1024;
+  sun.shadow.mapSize.set(n, n);
+  sun.shadow.map?.dispose(); sun.shadow.map = null;
+  G.hud?.toast?.(`Graphics: ${q.toUpperCase()}`, 1.2);
+}
+addEventListener('keydown', (e) => { if (e.code === 'KeyO') setQuality(quality === 'high' ? 'low' : 'high'); });
 
 addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
   composer.setSize(innerWidth, innerHeight);
+  grade.uniforms.uRes.value.set(innerWidth, innerHeight);
   G.fx.add.mat.uniforms.uScale.value = innerHeight * 0.9;
   G.fx.norm.mat.uniforms.uScale.value = innerHeight * 0.9;
 });
@@ -192,19 +259,28 @@ const clock = new THREE.Clock();
 let attractT = 0;
 // adaptive resolution: drop the pixel ratio if the GPU can't keep up
 let pr = renderer.getPixelRatio(), emaDt = 1 / 60, adaptT = 0;
+let adaptGrace = 4; // ignore shader-compile hitches right after load
 function adapt(raw) {
   if (document.hidden || raw > 0.25) return;
+  if ((adaptGrace -= raw) > 0) return;
   emaDt = emaDt * 0.95 + raw * 0.05;
   adaptT += raw;
   if (adaptT < 2) return;
   adaptT = 0;
+  // Keep headroom: if the capped 60 fps isn't met comfortably, shed AO first, then resolution.
+  if (emaDt > 1 / 50 && quality === 'high') { setQuality('low'); return; }
   let next = pr;
-  if (emaDt > 1 / 38 && pr > 0.6) next = Math.max(0.6, pr - 0.15);
-  else if (emaDt < 1 / 58 && pr < Math.min(devicePixelRatio, 1.5)) next = Math.min(Math.min(devicePixelRatio, 1.5), pr + 0.1);
+  if (emaDt > 1 / 45 && pr > 0.6) next = Math.max(0.6, pr - 0.15);
+  else if (emaDt < 1 / 57 && pr < PR_MAX) next = Math.min(PR_MAX, pr + 0.05);
   if (next !== pr) { pr = next; renderer.setPixelRatio(pr); composer.setPixelRatio(pr); }
 }
-function frame() {
+// 60 fps cap: high-refresh monitors would otherwise run the GPU flat out for frames nobody needs.
+const FRAME_MS = 1000 / 60;
+let lastFrame = 0;
+function frame(now = performance.now()) {
   requestAnimationFrame(frame);
+  if (now - lastFrame < FRAME_MS - 1.5) return;
+  lastFrame = now;
   const raw = clock.getDelta();
   adapt(raw);
   const rdt = Math.min(raw, 0.05);
@@ -233,6 +309,7 @@ function frame() {
   sun.position.copy(pp).add(SUN_OFF);
   sun.target.position.copy(pp);
   sky.position.copy(camera.position);
+  grade.uniforms.uTime.value = G.time;
   composer.render();
   Input.endFrame();
 }
@@ -240,4 +317,4 @@ frame();
 
 // debug handle
 window.G = G;
-G.composer = composer; G.bloom = bloom;
+G.composer = composer; G.bloom = bloom; G.gtao = gtao; G.grade = grade; G.sun = sun; G.sky = sky; G.hemi = hemi;

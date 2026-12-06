@@ -1,9 +1,20 @@
 import * as THREE from 'three';
 import { G } from './state.js';
 import { emblemTexture, magmaTextures, rand, clamp, lerp } from './util.js';
+import { detailNormal, wornRoughness } from './textures.js';
 
 // ---------------------------------------------------------------- helpers
 const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, ...o });
+// Detail normal maps are generated once and shared (with per-use repeat via clone).
+const _dn = {};
+function dn(kind, rep = 2) {
+  _dn[kind] = _dn[kind] || detailNormal(kind);
+  const t = _dn[kind].clone(); t.repeat.set(rep, rep); t.needsUpdate = true;
+  return t;
+}
+// Physically based surface with micro detail: fabric gets sheen, skin a soft sheen, armour clearcoat.
+const phys = (color, kind, rep, o = {}) => new THREE.MeshPhysicalMaterial({ color, roughness: 0.6, normalMap: kind ? dn(kind, rep) : null, ...o });
+const fabric = (color, kind, rep, o = {}) => phys(color, kind, rep, { roughness: 0.85, sheen: 1, sheenRoughness: 0.55, sheenColor: new THREE.Color(color).lerp(new THREE.Color(0xffffff), 0.35), ...o });
 function add(parent, geo, mat, x = 0, y = 0, z = 0, sx = 1, sy = 1, sz = 1) {
   const m = new THREE.Mesh(geo, mat);
   m.position.set(x, y, z);
@@ -81,11 +92,11 @@ export function buildBoy() {
   const root = new THREE.Group();
   const body = pivot(root);
   body.scale.setScalar(0.9);
-  const skin = std(0xe0ac85, { roughness: 0.7 });
-  const hoodie = std(0xe0712a, { roughness: 0.8 });
-  const hoodieDark = std(0xb4561c, { roughness: 0.8 });
-  const jeans = std(0x34495e, { roughness: 0.9 });
-  const shoe = std(0xf0f0f0, { roughness: 0.6 });
+  const skin = phys(0xd9a07a, 'skin', 2, { roughness: 0.55, sheen: 0.12, sheenColor: new THREE.Color(0xff9a80), sheenRoughness: 0.4, normalScale: new THREE.Vector2(0.3, 0.3) });
+  const hoodie = fabric(0xd8662a, 'knit', 5);
+  const hoodieDark = fabric(0xa84f1c, 'knit', 5);
+  const jeans = fabric(0x2f4258, 'denim', 4, { sheen: 0.4, normalScale: new THREE.Vector2(0.7, 0.7) });
+  const shoe = phys(0xf0f0f0, 'knit', 3, { roughness: 0.55, normalScale: new THREE.Vector2(0.3, 0.3) });
   const sole = std(0x222222);
   const hair = std(0x3b2516, { roughness: 0.9 });
   const dark = std(0x111111);
@@ -161,8 +172,9 @@ export function buildCinderskull() {
   if (!magma) magma = magmaTextures();
   const root = new THREE.Group();
   const body = pivot(root);
-  const rock = new THREE.MeshStandardMaterial({ map: magma.map, emissiveMap: magma.emissiveMap, emissive: 0xff7a1a, emissiveIntensity: 2.2, roughness: 0.92, flatShading: true });
-  const rockDark = new THREE.MeshStandardMaterial({ map: magma.map, emissiveMap: magma.emissiveMap, emissive: 0xff5a10, emissiveIntensity: 1.2, roughness: 0.95, flatShading: true, color: 0x9a8070 });
+  // cracks sink below the plates (negative bump), plates are rough basalt
+  const rock = new THREE.MeshStandardMaterial({ map: magma.map, bumpMap: magma.map, bumpScale: -4, emissiveMap: magma.emissiveMap, emissive: 0xff7a1a, emissiveIntensity: 2.2, roughness: 0.92, flatShading: true });
+  const rockDark = new THREE.MeshStandardMaterial({ map: magma.map, bumpMap: magma.map, bumpScale: -4, emissiveMap: magma.emissiveMap, emissive: 0xff5a10, emissiveIntensity: 1.2, roughness: 0.95, flatShading: true, color: 0x9a8070 });
   const tipMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.2, 0.3) });
 
   const hips = pivot(body, 0, 1.0, 0);
@@ -278,10 +290,10 @@ export function buildCinderskull() {
 export function buildQuadbrute() {
   const root = new THREE.Group();
   const body = pivot(root);
-  const skin = std(0xa3342a, { roughness: 0.65 });
-  const skinDark = std(0x7e241d, { roughness: 0.7 });
-  const pants = std(0x1b1c21, { roughness: 0.85 });
-  const panel = std(0x9a9ca3, { roughness: 0.7 });
+  const skin = phys(0xa3342a, 'skin', 3, { roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.35, normalScale: new THREE.Vector2(0.6, 0.6) });
+  const skinDark = phys(0x7e241d, 'skin', 3, { roughness: 0.55, clearcoat: 0.2, clearcoatRoughness: 0.5, normalScale: new THREE.Vector2(0.6, 0.6) });
+  const pants = fabric(0x1b1c21, 'denim', 4);
+  const panel = fabric(0x9a9ca3, 'knit', 4, { sheen: 0.5 });
   const beltMat = std(0x2b2d31, { metalness: 0.4, roughness: 0.5 });
   const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.9, 0.3) });
 
@@ -382,9 +394,9 @@ export function buildQuadbrute() {
 export function buildVelocirazor() {
   const root = new THREE.Group();
   const body = pivot(root);
-  const blue = std(0x163a86, { roughness: 0.3, metalness: 0.45 });
-  const black = std(0x0a0b12, { roughness: 0.35, metalness: 0.4 });
-  const stripe = std(0xdce8f2, { roughness: 0.4 });
+  const blue = phys(0x163a86, 'carapace', 3, { roughness: 0.35, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.08, normalScale: new THREE.Vector2(0.25, 0.25) });
+  const black = phys(0x0a0b12, 'carapace', 3, { roughness: 0.4, metalness: 0.3, clearcoat: 1, clearcoatRoughness: 0.1, normalScale: new THREE.Vector2(0.25, 0.25) });
+  const stripe = phys(0xdce8f2, null, 1, { roughness: 0.35, clearcoat: 0.8, clearcoatRoughness: 0.1 });
   const visorMat = new THREE.MeshStandardMaterial({ color: 0x050608, roughness: 0.05, metalness: 0.9, envMap: G.envMap, envMapIntensity: 1.5 });
   const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.6, 1.8, 2.6) });
   const glowBlue = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 1.0, 2.8) });
@@ -491,12 +503,14 @@ export function buildVelocirazor() {
 export function buildShardjaw() {
   const root = new THREE.Group();
   const body = pivot(root);
-  const crystal = new THREE.MeshStandardMaterial({
-    color: 0x2fe07a, emissive: 0x0b6a32, emissiveIntensity: 0.7, roughness: 0.06, metalness: 0.25,
-    transparent: true, opacity: 0.84, flatShading: true, envMap: G.envMap, envMapIntensity: 2.2,
+  // Real refraction: transmissive green crystal with internal absorption
+  const crystal = new THREE.MeshPhysicalMaterial({
+    color: 0x8affb8, emissive: 0x0b6a32, emissiveIntensity: 0.7, roughness: 0.08, metalness: 0,
+    transmission: 0.9, thickness: 0.9, ior: 1.58, attenuationColor: new THREE.Color(0x0f8a3e), attenuationDistance: 1.6,
+    specularIntensity: 1, flatShading: true, envMap: G.envMap, envMapIntensity: 1.6,
   });
-  const crystalDeep = crystal.clone(); crystalDeep.color.set(0x169c52); crystalDeep.opacity = 0.9;
-  const suit = std(0x0e1011, { roughness: 0.6 });
+  const crystalDeep = crystal.clone(); crystalDeep.attenuationColor.set(0x085a28); crystalDeep.attenuationDistance = 0.4;
+  const suit = fabric(0x0e1011, 'knit', 4, { sheen: 0.6, sheenColor: new THREE.Color(0x30443a) });
   const white = std(0xe8ece9, { roughness: 0.5 });
   const accent = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 2.2, 0.9) });
   const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 3, 1.8) });
