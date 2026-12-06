@@ -1,0 +1,126 @@
+// Tiny WebAudio synth: every sound in the game is generated, no assets.
+let ctx = null, master = null, noiseBuf = null;
+const last = {};
+
+function env(g, t, vol, attack, dur) {
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(Math.max(vol, 0.0002), t + attack);
+  g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+}
+
+export const Sfx = {
+  init() {
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    master = ctx.createGain();
+    master.gain.value = 0.5;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = -14; comp.ratio.value = 6;
+    master.connect(comp); comp.connect(ctx.destination);
+    noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+    const d = noiseBuf.getChannelData(0);
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  },
+
+  tone(f, { type = 'sine', dur = 0.15, vol = 0.2, f2 = null, delay = 0, attack = 0.005 } = {}) {
+    if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const o = ctx.createOscillator();
+    o.type = type;
+    o.frequency.setValueAtTime(f, t);
+    if (f2) o.frequency.exponentialRampToValueAtTime(f2, t + dur);
+    const g = ctx.createGain();
+    env(g, t, vol, attack, dur);
+    o.connect(g); g.connect(master);
+    o.start(t); o.stop(t + dur + 0.05);
+  },
+
+  noise({ dur = 0.3, vol = 0.25, type = 'lowpass', f = 1200, f2 = null, q = 0.8, delay = 0, attack = 0.005 } = {}) {
+    if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const s = ctx.createBufferSource();
+    s.buffer = noiseBuf; s.loop = true;
+    const fl = ctx.createBiquadFilter();
+    fl.type = type; fl.Q.value = q;
+    fl.frequency.setValueAtTime(f, t);
+    if (f2) fl.frequency.exponentialRampToValueAtTime(f2, t + dur);
+    const g = ctx.createGain();
+    env(g, t, vol, attack, dur);
+    s.connect(fl); fl.connect(g); g.connect(master);
+    s.start(t, Math.random() * 1.5); s.stop(t + dur + 0.05);
+  },
+
+  // A continuous filtered-noise bed (jets, wind). Returns a handle.
+  loop({ type = 'bandpass', f = 600, q = 1 } = {}) {
+    if (!ctx) return { set() {}, stop() {} };
+    const s = ctx.createBufferSource();
+    s.buffer = noiseBuf; s.loop = true;
+    const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
+    const g = ctx.createGain(); g.gain.value = 0;
+    s.connect(fl); fl.connect(g); g.connect(master); s.start();
+    return {
+      set(vol, freq) {
+        const t = ctx.currentTime;
+        g.gain.setTargetAtTime(vol, t, 0.06);
+        if (freq) fl.frequency.setTargetAtTime(freq, t, 0.08);
+      },
+      stop() { try { g.gain.setTargetAtTime(0, ctx.currentTime, 0.05); s.stop(ctx.currentTime + 0.3); } catch (e) {} },
+    };
+  },
+
+  play(name, minGap = 0.035) {
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    if (last[name] && now - last[name] < minGap) return;
+    last[name] = now;
+    const T = this.tone.bind(this), N = this.noise.bind(this);
+    switch (name) {
+      case 'click': T(1900, { type: 'square', dur: 0.035, vol: 0.12 }); T(950, { type: 'square', dur: 0.03, vol: 0.08, delay: 0.02 }); break;
+      case 'dialUp': T(1900, { type: 'square', dur: 0.035, vol: 0.12 }); T(500, { f2: 1300, dur: 0.18, vol: 0.12, delay: 0.03 }); N({ type: 'highpass', f: 5000, dur: 0.08, vol: 0.06 }); break;
+      case 'dialDown': T(1300, { f2: 500, dur: 0.12, vol: 0.1 }); break;
+      case 'turn': T(1500, { type: 'triangle', dur: 0.035, vol: 0.12 }); T(2300, { dur: 0.03, vol: 0.05 }); break;
+      case 'slam':
+        N({ f: 380, dur: 0.35, vol: 0.55 }); T(130, { f2: 50, dur: 0.35, vol: 0.45 });
+        [523, 659, 784, 1046].forEach((f, i) => T(f, { dur: 0.7, vol: 0.07, delay: 0.06 + i * 0.03 }));
+        break;
+      case 'transform': N({ type: 'bandpass', f: 250, f2: 3500, dur: 0.8, vol: 0.32, q: 1.4 }); T(180, { type: 'sawtooth', f2: 900, dur: 0.6, vol: 0.06 }); break;
+      case 'revert': T(900, { type: 'sawtooth', f2: 140, dur: 0.8, vol: 0.09 }); N({ type: 'bandpass', f: 3000, f2: 200, dur: 0.7, vol: 0.25 }); break;
+      case 'beep': T(1750, { type: 'square', dur: 0.06, vol: 0.1 }); break;
+      case 'buzz': T(110, { type: 'sawtooth', dur: 0.28, vol: 0.14 }); T(116, { type: 'sawtooth', dur: 0.28, vol: 0.1 }); break;
+      case 'malfunction': T(300, { type: 'square', f2: 900, dur: 0.12, vol: 0.08 }); T(900, { type: 'square', f2: 250, dur: 0.18, vol: 0.08, delay: 0.12 }); break;
+      case 'fireball': N({ f: 1100, f2: 180, dur: 0.38, vol: 0.32 }); T(220, { f2: 80, dur: 0.25, vol: 0.12 }); break;
+      case 'explode': N({ f: 700, f2: 60, dur: 1.1, vol: 0.6 }); T(95, { f2: 28, dur: 0.9, vol: 0.4 }); break;
+      case 'punch': N({ f: 600, dur: 0.12, vol: 0.4 }); T(150, { f2: 55, dur: 0.14, vol: 0.32 }); break;
+      case 'clap': N({ f: 3000, f2: 90, dur: 1.3, vol: 0.85 }); T(70, { f2: 24, dur: 1.1, vol: 0.6 }); N({ type: 'highpass', f: 4000, dur: 0.6, vol: 0.15, delay: 0.15 }); break;
+      case 'land': N({ f: 320, dur: 0.7, vol: 0.75 }); T(75, { f2: 26, dur: 0.6, vol: 0.55 }); break;
+      case 'step': T(60, { f2: 35, dur: 0.18, vol: 0.25 }); N({ f: 200, dur: 0.15, vol: 0.15 }); break;
+      case 'whoosh': N({ type: 'bandpass', f: 400, f2: 2600, dur: 0.32, vol: 0.22, q: 1.2 }); break;
+      case 'skid': N({ type: 'highpass', f: 1800, dur: 0.45, vol: 0.14 }); T(1200, { type: 'sawtooth', f2: 700, dur: 0.35, vol: 0.03 }); break;
+      case 'shard': T(2500, { type: 'triangle', f2: 1700, dur: 0.12, vol: 0.09 }); T(3400, { dur: 0.1, vol: 0.04 }); break;
+      case 'crystal': [880, 1320, 1760, 2350].forEach((f, i) => T(f, { type: 'triangle', dur: 0.4, vol: 0.06, delay: i * 0.05 })); N({ type: 'highpass', f: 3000, dur: 0.3, vol: 0.08 }); break;
+      case 'shatter': N({ type: 'highpass', f: 2500, dur: 0.5, vol: 0.3 }); [2900, 3700, 2200].forEach((f, i) => T(f, { type: 'triangle', dur: 0.15, vol: 0.05, delay: i * 0.04 })); break;
+      case 'laserCharge': T(250, { type: 'sawtooth', f2: 1200, dur: 0.85, vol: 0.035 }); break;
+      case 'laser': T(1600, { type: 'sawtooth', f2: 300, dur: 0.28, vol: 0.1 }); N({ type: 'highpass', f: 3000, dur: 0.2, vol: 0.08 }); break;
+      case 'reflect': T(2200, { type: 'sawtooth', f2: 3800, dur: 0.2, vol: 0.08 }); T(1100, { type: 'triangle', dur: 0.3, vol: 0.06 }); break;
+      case 'sonic': T(410, { type: 'square', dur: 0.55, vol: 0.06 }); T(436, { type: 'square', dur: 0.55, vol: 0.06 }); T(820, { type: 'sine', f2: 1600, dur: 0.5, vol: 0.05 }); break;
+      case 'splash': N({ type: 'highpass', f: 1400, dur: 0.28, vol: 0.18 }); break;
+      case 'hiss': N({ type: 'highpass', f: 4500, dur: 0.5, vol: 0.12 }); break;
+      case 'bullet': T(950, { type: 'square', f2: 300, dur: 0.06, vol: 0.04 }); break;
+      case 'ricochet': T(2600, { f2: 1100, dur: 0.16, vol: 0.07 }); break;
+      case 'hurt': T(320, { type: 'square', f2: 120, dur: 0.15, vol: 0.1 }); break;
+      case 'enemyDie': N({ f: 1400, f2: 120, dur: 0.5, vol: 0.32 }); T(420, { type: 'sawtooth', f2: 50, dur: 0.45, vol: 0.08 }); break;
+      case 'hit': N({ type: 'bandpass', f: 1200, dur: 0.06, vol: 0.18 }); break;
+      case 'melt': N({ f: 500, dur: 0.9, vol: 0.2 }); T(200, { f2: 80, dur: 0.8, vol: 0.06 }); break;
+      case 'ignite': N({ f: 900, f2: 300, dur: 0.5, vol: 0.2 }); break;
+      case 'drain': T(700, { f2: 220, dur: 0.35, vol: 0.06 }); break;
+      case 'grab': T(140, { dur: 0.1, vol: 0.2 }); N({ f: 400, dur: 0.12, vol: 0.2 }); break;
+      case 'throw': N({ type: 'bandpass', f: 300, f2: 1600, dur: 0.4, vol: 0.3 }); break;
+      case 'crack': N({ type: 'highpass', f: 3200, dur: 0.16, vol: 0.25 }); T(2100, { f2: 900, dur: 0.1, vol: 0.06 }); break;
+      case 'pickup': [660, 990, 1320].forEach((f, i) => T(f, { dur: 0.15, vol: 0.08, delay: i * 0.05 })); break;
+      case 'glass': for (let i = 0; i < 5; i++) T(2500 + Math.random() * 2500, { type: 'triangle', dur: 0.12, vol: 0.03, delay: i * 0.04 + Math.random() * 0.05 }); break;
+      case 'wave': [392, 523, 659, 784].forEach((f, i) => T(f, { type: 'triangle', dur: 0.3, vol: 0.09, delay: i * 0.09 })); break;
+      case 'victory': [523, 659, 784, 1046, 784, 1046].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.1, delay: i * 0.12 })); break;
+      case 'tie': T(1000, { type: 'triangle', f2: 2000, dur: 0.25, vol: 0.07 }); break;
+    }
+  },
+};

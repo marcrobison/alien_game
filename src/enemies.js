@@ -1,0 +1,771 @@
+import * as THREE from 'three';
+import { G } from './state.js';
+import { V3, rand, pick, clamp, lerp, damp, turnToward, wrapAngle, pointSegDist, dirFromYaw } from './util.js';
+import { ROADS } from './world.js';
+
+const _v = new V3(), _v2 = new V3(), _v3 = new V3();
+
+const DEF = {
+  trooper: { hp: 70, speed: 5.5, range: 24, radius: 0.55, height: 2.0, score: 100 },
+  soaker: { hp: 50, speed: 7, range: 15, radius: 0.85, height: 1.0, score: 150, flying: true },
+  lancer: { hp: 110, speed: 3.6, range: 40, radius: 1.0, height: 2.1, score: 200 },
+  howler: { hp: 95, speed: 4.2, range: 17, radius: 0.85, height: 1.8, score: 200 },
+  skitter: { hp: 28, speed: 13, range: 5, radius: 0.45, height: 0.7, score: 60 },
+  boss: { hp: 2800, speed: 2.8, range: 32, radius: 3.0, height: 9, score: 5000 },
+};
+
+const WAVES = [
+  { name: 'Scrap Troopers', list: { trooper: 5 }, hint: 'Press Q to pop the dial, pick a form, click to slam it down.' },
+  { name: 'Soakers Incoming', list: { trooper: 5, soaker: 3 }, hint: 'Soaker drones spray water — bad news for Cinderskull.' },
+  { name: 'Skitter Swarm', list: { trooper: 4, skitter: 6, lancer: 2 }, hint: 'Skitters leak oil (Velocirazor beware). Shardjaw can reflect Lancer lasers with Shift.' },
+  { name: 'Storm Front', list: { howler: 3, soaker: 3, skitter: 5, trooper: 3 }, rain: true, hint: 'Rain hisses off Cinderskull. Howlers\' sonic rings crack Shardjaw.' },
+  { name: 'Full Assault', list: { lancer: 3, howler: 3, trooper: 6, soaker: 3, skitter: 6 } },
+  { name: 'WARDEN Mk-IX', list: { boss: 1, trooper: 4, skitter: 6 }, rain: true, hint: 'The Syndicate\'s war machine. It has every weakness covered — mix your forms.' },
+];
+
+const SPAWNS = [];
+for (const r of ROADS) SPAWNS.push([r, -114], [r, 114], [-114, r], [114, r]);
+
+// ------------------------------------------------------------------ models
+let M = null;
+function mats() {
+  if (M) return M;
+  M = {
+    metal: new THREE.MeshStandardMaterial({ color: 0x343844, metalness: 0.75, roughness: 0.38, envMap: G.envMap, envMapIntensity: 0.6 }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x1b1d24, metalness: 0.6, roughness: 0.5 }),
+    accent: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.3, 1.2) }),
+    eye: new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.25, 0.2) }),
+    tank: new THREE.MeshStandardMaterial({ color: 0x4aa0ff, transparent: true, opacity: 0.6, roughness: 0.05, emissive: 0x103060 }),
+    oil: new THREE.MeshStandardMaterial({ color: 0x0a0a0c, metalness: 0.9, roughness: 0.15 }),
+    hbBg: new THREE.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: 0.7, depthWrite: false }),
+    hbFg: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.25, 0.5), depthWrite: false }),
+    tie: new THREE.MeshBasicMaterial({ color: new THREE.Color(0.5, 1.4, 3) }),
+  };
+  return M;
+}
+function box(p, w, h, d, mat, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z); m.castShadow = true; p.add(m); return m;
+}
+function piv(p, x = 0, y = 0, z = 0) { const g = new THREE.Group(); g.position.set(x, y, z); p.add(g); return g; }
+
+function buildEnemy(type) {
+  const mm = mats();
+  const metal = mm.metal.clone();
+  metal.emissive = new THREE.Color(0xffffff); metal.emissiveIntensity = 0;
+  const root = new THREE.Group();
+  const body = piv(root);
+  const P = { metal };
+  if (type === 'trooper') {
+    P.legs = [];
+    for (const s of [1, -1]) {
+      const L = piv(body, s * 0.2, 0.92, 0);
+      box(L, 0.2, 0.86, 0.24, metal, 0, -0.45, 0);
+      box(L, 0.26, 0.12, 0.38, mm.dark, 0, -0.88, 0.06);
+      P.legs.push(L);
+    }
+    box(body, 0.72, 0.78, 0.46, metal, 0, 1.36, 0);
+    box(body, 0.5, 0.06, 0.02, mm.accent, 0, 1.5, 0.24);
+    box(body, 0.9, 0.18, 0.5, mm.dark, 0, 1.75, 0);
+    const head = piv(body, 0, 1.98, 0);
+    box(head, 0.36, 0.32, 0.36, metal, 0, 0, 0);
+    box(head, 0.3, 0.08, 0.02, mm.eye, 0, 0.02, 0.19);
+    box(head, 0.04, 0.2, 0.04, mm.accent, 0.12, 0.25, -0.1);
+    P.gunArm = piv(body, -0.48, 1.62, 0);
+    box(P.gunArm, 0.16, 0.5, 0.16, metal, 0, -0.25, 0);
+    box(P.gunArm, 0.14, 0.14, 0.6, mm.dark, 0, -0.55, 0.15);
+    P.muzzle = piv(P.gunArm, 0, -0.55, 0.5);
+    P.armL = piv(body, 0.48, 1.62, 0);
+    box(P.armL, 0.16, 0.6, 0.16, metal, 0, -0.3, 0);
+  } else if (type === 'soaker') {
+    const hull = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 12), metal);
+    hull.scale.set(1, 0.45, 1.1); hull.castShadow = true; body.add(hull);
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.5, 14), mm.tank);
+    tank.position.set(0, 0.35, -0.15); body.add(tank);
+    const noz = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, 0.6, 8).rotateX(Math.PI / 2), mm.dark);
+    noz.position.set(0, -0.1, 0.7); body.add(noz);
+    P.muzzle = piv(body, 0, -0.1, 1.0);
+    box(body, 0.22, 0.06, 0.03, mm.eye, 0, 0.08, 0.64);
+    P.rotors = [];
+    for (const s of [1, -1]) {
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.04, 6, 20).rotateX(Math.PI / 2), mm.accent);
+      ring.position.set(s * 0.8, 0, 0); body.add(ring);
+      const blade = box(body, 0.55, 0.02, 0.07, mm.dark, s * 0.8, 0.02, 0);
+      P.rotors.push(blade);
+      box(body, 0.3, 0.06, 0.08, metal, s * 0.5, 0, 0);
+    }
+  } else if (type === 'lancer') {
+    box(body, 1.4, 0.6, 1.8, metal, 0, 1.55, 0);
+    box(body, 1.0, 0.05, 1.2, mm.accent, 0, 1.87, 0);
+    P.legs = [];
+    for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      const L = piv(body, sx * 0.65, 1.4, sz * 0.8);
+      const seg = box(L, 0.14, 1.6, 0.14, mm.dark, sx * 0.3, -0.7, sz * 0.2);
+      seg.rotation.z = sx * 0.35; seg.rotation.x = -sz * 0.2;
+      P.legs.push(L);
+    }
+    P.cannon = piv(body, 0, 2.05, 0);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.26, 1.8, 12).rotateX(Math.PI / 2), metal);
+    barrel.position.z = 0.4; barrel.castShadow = true; P.cannon.add(barrel);
+    const lens = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 8), mm.eye);
+    lens.position.z = 1.32; P.cannon.add(lens);
+    P.lens = lens;
+    P.muzzle = piv(P.cannon, 0, 0, 1.45);
+  } else if (type === 'howler') {
+    P.legs = [];
+    for (const s of [1, -1]) {
+      const L = piv(body, s * 0.35, 0.55, 0);
+      box(L, 0.28, 0.55, 0.32, mm.dark, 0, -0.28, 0);
+      P.legs.push(L);
+    }
+    box(body, 1.2, 1.0, 0.9, metal, 0, 1.05, 0);
+    const dish = new THREE.Mesh(new THREE.ConeGeometry(0.62, 0.45, 24, 1, true).rotateX(-Math.PI / 2), mm.dark);
+    dish.position.set(0, 1.1, 0.62); body.add(dish);
+    const core = new THREE.Mesh(new THREE.CircleGeometry(0.42, 24), mm.accent);
+    core.position.set(0, 1.1, 0.46); body.add(core);
+    P.core = core;
+    box(body, 0.14, 0.5, 0.14, metal, 0.4, 1.75, -0.2);
+    box(body, 0.14, 0.7, 0.14, metal, -0.4, 1.85, -0.2);
+    box(body, 0.5, 0.06, 0.02, mm.eye, 0, 1.45, 0.46);
+  } else if (type === 'skitter') {
+    const b = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10), metal);
+    b.position.y = 0.45; b.scale.set(1, 0.7, 1.2); b.castShadow = true; body.add(b);
+    const can = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.4, 10).rotateX(Math.PI / 2), mm.oil);
+    can.position.set(0, 0.6, -0.32); body.add(can);
+    box(body, 0.16, 0.05, 0.05, mm.eye, 0, 0.5, 0.36);
+    P.legs = [];
+    for (let k = 0; k < 6; k++) {
+      const s = k < 3 ? 1 : -1, row = (k % 3) - 1;
+      const L = piv(body, s * 0.22, 0.45, row * 0.22);
+      const seg = box(L, 0.45, 0.04, 0.04, mm.dark, s * 0.22, -0.1, 0);
+      seg.rotation.z = s * -0.6;
+      L.userData.s = s; L.userData.row = row;
+      P.legs.push(L);
+    }
+  } else if (type === 'boss') {
+    P.legs = [];
+    for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      const L = piv(body, sx * 2.2, 6, sz * 1.8);
+      const up = box(L, 0.8, 3.4, 0.8, mm.dark, sx * 0.6, -1.4, sz * 0.4);
+      up.rotation.z = sx * 0.4;
+      const lo = box(L, 0.7, 3.6, 0.7, metal, sx * 1.4, -4.2, sz * 0.8);
+      lo.rotation.z = -sx * 0.12;
+      box(L, 1.4, 0.4, 1.4, mm.dark, sx * 1.6, -5.9, sz * 0.9);
+      P.legs.push(L);
+    }
+    box(body, 5.2, 2.6, 4.2, metal, 0, 6.6, 0);
+    box(body, 5.3, 0.15, 4.3, mm.accent, 0, 7.2, 0);
+    box(body, 4, 0.12, 0.05, mm.accent, 0, 6.2, 2.12);
+    P.head = piv(body, 0, 8.4, 0.6);
+    box(P.head, 2.2, 1.3, 2.0, metal, 0, 0, 0);
+    P.lenses = [];
+    for (const x of [-0.6, 0, 0.6]) {
+      const l = new THREE.Mesh(new THREE.SphereGeometry(0.22, 12, 8), mm.eye);
+      l.position.set(x, 0.05, 1.02); P.head.add(l); P.lenses.push(l);
+    }
+    // water cannon (left), sonic dish (right), missile pods (back)
+    P.water = piv(body, 3.0, 7.2, 0.6);
+    const wc = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.5, 2.4, 12).rotateX(Math.PI / 2), metal); wc.castShadow = true; P.water.add(wc);
+    const wt = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 1.4, 14), mm.tank); wt.position.set(0, 0.9, -0.6); P.water.add(wt);
+    P.dishG = piv(body, -3.0, 7.2, 0.6);
+    const dish = new THREE.Mesh(new THREE.ConeGeometry(1.0, 0.7, 24, 1, true).rotateX(-Math.PI / 2), mm.dark); dish.position.z = 0.8; P.dishG.add(dish);
+    P.core = new THREE.Mesh(new THREE.CircleGeometry(0.7, 24), mm.accent); P.core.position.z = 0.55; P.dishG.add(P.core);
+    for (const x of [-1.2, 1.2]) { box(body, 1.4, 1.4, 1.2, mm.dark, x, 8.2, -1.6); box(body, 1.0, 0.1, 0.05, mm.accent, x, 8.2, -1.0); }
+  }
+  // health bar
+  const hb = new THREE.Group();
+  const w = type === 'boss' ? 5 : 1.2;
+  const bg = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.06, 0.16), mm.hbBg);
+  const fg = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.1).translate(w / 2, 0, 0), mm.hbFg);
+  fg.position.set(-w / 2, 0, 0.01);
+  hb.add(bg, fg); hb.visible = false;
+  root.add(hb);
+  P.hb = hb; P.hbFg = fg;
+  // "tied up" ring
+  const tie = new THREE.Mesh(new THREE.TorusGeometry(1, 0.05, 6, 24).rotateX(Math.PI / 2), mm.tie);
+  tie.visible = false; root.add(tie); P.tie = tie;
+  root.traverse((o) => { if (o.isMesh) o.frustumCulled = false; });
+  return { root, body, P };
+}
+
+// ------------------------------------------------------------------ manager
+export class Enemies {
+  constructor(scene) {
+    this.scene = scene;
+    this.list = [];
+    this.orbs = [];
+    this.sonics = [];
+    this.waves = new Waves(this);
+    this.orbGeo = new THREE.SphereGeometry(0.32, 14, 10);
+    this.orbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 2.6, 1.0) });
+  }
+
+  spawn(type, x, z) {
+    const d = DEF[type];
+    const { root, body, P } = buildEnemy(type);
+    const e = {
+      type, root, body, P, ...d, maxHp: d.hp,
+      pos: new V3(x, d.flying ? 12 : 0, z), kv: new V3(), yaw: 0, t: rand(0, 10),
+      cd: rand(1, 2.5), stun: 0, tied: 0, trip: 0, burn: 0, caged: null, grabbed: false, thrown: false, lifted: 0,
+      strafe: Math.random() < 0.5 ? 1 : -1, strafeT: rand(2, 5), stuckT: 0, lastPos: new V3(x, 0, z), detour: 0, detourDir: 1,
+      hitFlash: 0, dead: false, orbit: rand(0, 6.28), oilT: rand(2, 5), burst: 0, burstT: 0, charge: 0, aimPt: new V3(), phase: 0, summoned: 0,
+      altitude: rand(6.5, 9),
+    };
+    e.yaw = Math.atan2(G.player.pos.x - x, G.player.pos.z - z);
+    if (type === 'boss') e.hb = true;
+    root.position.copy(e.pos);
+    this.scene.add(root);
+    this.list.push(e);
+    G.fx.emit('add', e.pos.clone().setY(e.pos.y + 1), { count: 16, color: 0xff2d8a, spread: 4, life: [0.3, 0.6], size: [0.2, 0.4], intensity: 2 });
+    return e;
+  }
+
+  center(e, out = new V3()) {
+    return out.copy(e.pos).setY(e.flying ? e.pos.y : e.pos.y + e.height * 0.5);
+  }
+
+  alive() { return this.list.length; }
+
+  nearest(pos, maxD, filter = null) {
+    let best = null, bd = maxD;
+    for (const e of this.list) {
+      if (e.dead || (filter && !filter(e))) continue;
+      const d = Math.hypot(e.pos.x - pos.x, e.pos.z - pos.z) - e.radius;
+      if (d < bd) { bd = d; best = e; }
+    }
+    return best;
+  }
+
+  aimTarget(o, dir, maxD, maxAng) {
+    let best = null, ba = maxAng;
+    for (const e of this.list) {
+      if (e.dead || e.grabbed) continue;
+      const c = this.center(e, _v).sub(o);
+      const d = c.length();
+      if (d > maxD || d < 1) continue;
+      const ang = Math.acos(clamp(c.dot(dir) / d, -1, 1)) - Math.atan(e.radius / d) * 0.8;
+      if (ang < ba && !G.world.lineBlocked(o, this.center(e, _v2))) { ba = ang; best = e; }
+    }
+    return best;
+  }
+
+  damage(e, amt, o = {}) {
+    if (e.dead) return;
+    if (e.type === 'boss') { if (o.stun) o.stun *= 0.15; if (o.knock) o.knock = o.knock.clone ? o.knock.clone().multiplyScalar(0.04) : o.knock; }
+    e.hp -= amt;
+    e.hitFlash = 0.1;
+    if (o.knock && o.knock.isVector3 && !e.grabbed) e.kv.add(o.knock);
+    if (o.stun) e.stun = Math.max(e.stun, o.stun);
+    if (o.trip && e.type !== 'boss' && !e.flying) e.trip = Math.max(e.trip, o.trip);
+    if (o.burn) e.burn = Math.max(e.burn, o.burn);
+    if (!o.silent) { G.fx.sparks(this.center(e, _v), 0xffc070, 6, 6); G.audio.play('hit', 0.05); }
+    if (e.hp <= 0) this.kill(e);
+  }
+
+  aoe(c, r, dmg, o = {}) {
+    let n = 0;
+    for (const e of this.list.slice()) {
+      if (e.dead || e === o.exclude) continue;
+      const ec = this.center(e, _v);
+      const d = ec.distanceTo(c);
+      if (d > r + e.radius) continue;
+      n++;
+      const fall = 1 - clamp(d / (r + e.radius), 0, 1) * 0.5;
+      let knock = null;
+      if (o.knock || o.up) {
+        knock = new V3(e.pos.x - c.x, 0, e.pos.z - c.z);
+        if (knock.lengthSq() < 1e-4) knock.set(rand(-1, 1), 0, rand(-1, 1));
+        knock.normalize().multiplyScalar((o.knock || 0) * fall);
+        knock.y = (o.up || 0) * fall;
+      }
+      this.damage(e, dmg * fall, { knock, stun: o.stun, burn: o.burn, silent: o.silent });
+    }
+    return n;
+  }
+
+  throwEnemy(e, vel) {
+    e.grabbed = false;
+    e.thrown = true;
+    e.kv.copy(vel);
+    e.stun = Math.max(e.stun, 2);
+  }
+
+  vortexPull(c, r, dt, power) {
+    for (const e of this.list) {
+      if (e.dead || e.type === 'boss' || e.grabbed) continue;
+      const dx = e.pos.x - c.x, dz = e.pos.z - c.z, d = Math.hypot(dx, dz);
+      if (d > r) continue;
+      e.lifted = 0.2;
+      e.caged = null;
+      const a = Math.atan2(dz, dx) + dt * 5 * power;
+      const nr = Math.max(1.4, d - dt * 9 * power);
+      e.pos.x = c.x + Math.cos(a) * nr; e.pos.z = c.z + Math.sin(a) * nr;
+      const ty = (e.flying ? e.altitude : 0) + (2 + (r - nr) * 0.4) * power;
+      e.pos.y = lerp(e.pos.y, ty, 1 - Math.exp(-dt * 3));
+      e.yaw += dt * 12;
+      e.kv.set(0, 0, 0);
+      e.stun = Math.max(e.stun, 0.4);
+      this.damage(e, 14 * dt * power, { silent: true });
+    }
+  }
+  vortexRelease() {
+    for (const e of this.list) if (e.lifted > 0) { e.lifted = 0; e.kv.set(rand(-4, 4), 2, rand(-4, 4)); e.fallDmg = true; }
+  }
+
+  kill(e) {
+    if (e.dead) return;
+    e.dead = true;
+    const c = this.center(e, new V3());
+    G.fx.explosion(c, e.type === 'boss' ? 3 : e.type === 'skitter' ? 0.5 : 0.8);
+    G.fx.debris(c, 0x2a2c33, e.type === 'boss' ? 40 : 10, 9);
+    G.fx.decal('scorch', e.pos.x, e.pos.z, e.type === 'boss' ? 10 : 2.5, 30);
+    G.audio.play('enemyDie', 0.04);
+    if (e.type === 'boss') { G.audio.play('explode'); G.fx.shake(1.5); for (let k = 0; k < 6; k++) setTimeout(() => G.fx.explosion(c.clone().add(new V3(rand(-4, 4), rand(-3, 3), rand(-4, 4))), 1.5), k * 180); }
+    G.score += e.score;
+    if (G.player.held?.ref === e) { G.player.held = null; G.player.st.holding = null; }
+    this.scene.remove(e.root);
+    this.list.splice(this.list.indexOf(e), 1);
+    const drops = e.type === 'boss' ? 5 : Math.random() < 0.2 ? 1 : 0;
+    for (let k = 0; k < drops; k++) this.dropOrb(c.clone().add(new V3(rand(-2, 2), 0, rand(-2, 2))));
+  }
+
+  dropOrb(p) {
+    const m = new THREE.Mesh(this.orbGeo, this.orbMat);
+    p.y = Math.max(G.world.groundY(p.x, p.z, p.y) + 0.8, 0.8);
+    m.position.copy(p);
+    this.scene.add(m);
+    this.orbs.push({ mesh: m, pos: p, life: 25, t: rand(0, 6) });
+  }
+
+  // ------------------------------------------------------------------ attacks
+  fireBullet(e) {
+    const P = G.player;
+    const src = e.P.muzzle.getWorldPosition(new V3());
+    const tgt = P.center(_v).add(new V3(rand(-0.4, 0.4), rand(-0.3, 0.3), rand(-0.4, 0.4)));
+    const dir = tgt.sub(src).normalize();
+    G.proj.spawn('bullet', src, dir.multiplyScalar(36), { owner: 'enemy', dmg: 6, source: e });
+    G.fx.emit('add', src, { count: 3, color: 0xffd070, spread: 1.5, life: [0.05, 0.12], size: [0.2, 0.3], intensity: 3 });
+  }
+  fireWater(e, from) {
+    const P = G.player;
+    const src = from || e.P.muzzle.getWorldPosition(new V3());
+    const tgt = P.center(_v).add(new V3(rand(-1, 1), 0, rand(-1, 1)));
+    const d = tgt.clone().sub(src);
+    const T = clamp(d.length() / 20, 0.3, 1.6);
+    const vel = d.divideScalar(T); vel.y += 0.5 * 9 * T;
+    G.proj.spawn('water', src, vel, { owner: 'enemy', dmg: 4, source: e });
+    G.audio.play('splash', 0.15);
+  }
+  fireLaser(e, from, aim) {
+    const P = G.player, W = G.world;
+    const dir = aim.clone().sub(from).normalize();
+    let len = Math.min(W.raycast(from, dir, 60), 60);
+    let end = from.clone().addScaledVector(dir, len);
+    // crystal pillars block lasers
+    for (const c of G.crystals.list) {
+      if (!c.solid || c.hp <= 0) continue;
+      const cp = _v2.set(c.x, Math.min(from.y, c.h * 0.6), c.z);
+      if (pointSegDist(cp, from, end) < c.r) { len = from.distanceTo(cp); end = from.clone().addScaledVector(dir, len); G.crystals.damage(c, 20); break; }
+    }
+    const pc = P.center(new V3());
+    let hitPlayer = pointSegDist(pc, from, end) < P.radius + 0.35 && pc.distanceTo(from) < len + 1;
+    if (hitPlayer) {
+      const res = P.hurt(24, 'laser');
+      if (res === 'reflect') {
+        end = pc.clone();
+        // redirect along where Shardjaw is aiming
+        const out = P.aim.point.clone().sub(pc).normalize();
+        const rLen = Math.min(W.raycast(pc, out, 70), 70);
+        const rEnd = pc.clone().addScaledVector(out, rLen);
+        for (const t of this.list.slice()) {
+          if (pointSegDist(this.center(t, _v), pc, rEnd) < t.radius + 0.6) this.damage(t, t.type === 'boss' ? 90 : 75, { burn: 1 });
+        }
+        G.fx.beam(pc, rEnd, 0x7affb0, 0.22, 0.3, 3.5);
+        G.fx.burst(pc, 0x7affb0, 0.3, 1.6, 0.25, 0.8);
+        G.audio.play('reflect');
+        G.hud.toast('Laser redirected!', 0.9);
+      } else if (res !== 'dodge' && res !== 'immune') end = pc.clone();
+    }
+    G.fx.beam(from, end, 0xff2050, 0.18, 0.22, 3.5);
+    G.fx.sparks(end, 0xff6080, 8, 6);
+    if (end.y < 0.3) G.fx.decal('scorch', end.x, end.z, 0.9, 12);
+    G.audio.play('laser', 0.05);
+  }
+  fireSonic(e, origin, maxR = 20, dmg = 11) {
+    const c = origin.clone();
+    const ring = { c, r: 0.5, maxR, speed: 15, hit: false, hitCr: new Set(), dmg };
+    this.sonics.push(ring);
+    for (const [y, k] of [[0, 1], [0.9, 0.8], [1.8, 0.6]]) {
+      G.fx.ring(c.clone().setY(c.y - 0.9 + y), 0xff4ab0, 0.5, maxR, maxR / 15, { intensity: 1.6 * k, alpha: 0.9 });
+    }
+    G.audio.play('sonic', 0.1);
+  }
+  fireMissile(e, from) {
+    const vel = new V3(rand(-4, 4), 14, rand(-4, 4));
+    G.proj.spawn('missile', from, vel, { owner: 'enemy', dmg: 16, source: e, life: 6 });
+  }
+
+  // ------------------------------------------------------------------ update
+  update(dt) {
+    const P = G.player, W = G.world, fx = G.fx;
+    const pp = P.pos;
+    const crystalCols = G.crystals.colliders();
+    for (const e of this.list.slice()) {
+      if (e.dead) continue;
+      e.t += dt;
+      e.stun = Math.max(0, e.stun - dt);
+      e.tied = Math.max(0, e.tied - dt);
+      e.trip = Math.max(0, e.trip - dt);
+      e.lifted = Math.max(0, e.lifted - dt);
+      if (e.burn > 0) {
+        e.burn -= dt;
+        e.hp -= 7 * dt;
+        if (Math.random() < 0.5) fx.fire(this.center(e, _v), 0.5, 1);
+        if (e.hp <= 0) { this.kill(e); continue; }
+      }
+      const disabled = e.stun > 0 || e.tied > 0 || e.caged || e.grabbed || e.thrown || e.lifted > 0;
+
+      // ---------- physics
+      if (!e.grabbed && e.lifted <= 0) {
+        e.pos.addScaledVector(e.kv, dt);
+        const gy = W.groundY(e.pos.x, e.pos.z, e.pos.y);
+        if (e.flying && !e.thrown && e.hp > 0) {
+          e.kv.multiplyScalar(Math.exp(-3 * dt));
+          if (e.fallDmg) e.fallDmg = false;
+        } else {
+          const air = e.pos.y > gy + 0.02 || e.kv.y > 0;
+          if (air) e.kv.y -= 30 * dt;
+          if (e.pos.y <= gy && e.kv.y <= 0) {
+            if (e.thrown || (e.fallDmg && e.kv.y < -8)) this.slam(e);
+            e.pos.y = gy; e.kv.y = 0; e.fallDmg = false;
+            e.kv.x *= Math.exp(-7 * dt); e.kv.z *= Math.exp(-7 * dt);
+          }
+        }
+        const hit = W.resolveCircle(e.pos, e.radius, crystalCols);
+        if (hit && e.thrown && e.kv.length() > 8) this.slam(e);
+        if (e.dead) continue;
+        if (e.thrown) {
+          for (const o of this.list) {
+            if (o === e || o.dead) continue;
+            if (this.center(o, _v).distanceTo(this.center(e, _v2)) < o.radius + e.radius + 0.3) { this.damage(o, 35, { knock: e.kv.clone().multiplyScalar(0.5), stun: 1 }); this.slam(e); break; }
+          }
+          if (e.dead) continue;
+        }
+      }
+
+      // ---------- AI
+      const toP = _v3.set(pp.x - e.pos.x, 0, pp.z - e.pos.z);
+      const dist = toP.length();
+      if (!disabled && !G.over) {
+        const wantYaw = Math.atan2(toP.x, toP.z);
+        e.yaw = turnToward(e.yaw, wantYaw, (e.type === 'boss' ? 1.2 : 6) * dt);
+        this.think(e, dt, dist, toP);
+      }
+      // stuck → detour sideways for a moment
+      e.stuckT += dt;
+      if (e.stuckT > 1) {
+        if (e.pos.distanceTo(e.lastPos) < 0.6 && dist > e.range * 0.8 && !disabled) { e.detour = 1.6; e.detourDir = Math.random() < 0.5 ? 1 : -1; }
+        e.lastPos.copy(e.pos); e.stuckT = 0;
+      }
+      // separation
+      for (const o of this.list) {
+        if (o === e || o.dead || o.grabbed || e.grabbed) continue;
+        const dx = e.pos.x - o.pos.x, dz = e.pos.z - o.pos.z, rr = e.radius + o.radius, d2 = dx * dx + dz * dz;
+        if (d2 < rr * rr && d2 > 1e-6 && Math.abs(e.pos.y - o.pos.y) < 2) {
+          const d = Math.sqrt(d2), push = (rr - d) * 0.5;
+          e.pos.x += dx / d * push; e.pos.z += dz / d * push;
+        }
+      }
+
+      // ---------- visuals
+      this.animate(e, dt, disabled);
+    }
+
+    // sonic rings
+    const pc = P.center(new V3());
+    for (let i = this.sonics.length - 1; i >= 0; i--) {
+      const s = this.sonics[i];
+      s.r += s.speed * dt;
+      const d = Math.hypot(pc.x - s.c.x, pc.z - s.c.z);
+      if (!s.hit && Math.abs(d - s.r) < 1.1 && pc.y < s.c.y + 3 && pc.y > s.c.y - 2.5) {
+        s.hit = true;
+        if (!(P.form === 'velo' && P.pos.y > s.c.y + 1)) P.hurt(s.dmg, 'sonic');
+      }
+      for (const c of G.crystals.list) {
+        if (!c.solid || s.hitCr.has(c)) continue;
+        if (Math.abs(Math.hypot(c.x - s.c.x, c.z - s.c.z) - s.r) < c.r + 0.3) { s.hitCr.add(c); G.crystals.damage(c, 45); }
+      }
+      if (s.r > s.maxR) this.sonics.splice(i, 1);
+    }
+
+    // orbs
+    for (let i = this.orbs.length - 1; i >= 0; i--) {
+      const o = this.orbs[i];
+      o.t += dt; o.life -= dt;
+      o.mesh.position.set(o.pos.x, o.pos.y + Math.sin(o.t * 3) * 0.2, o.pos.z);
+      o.mesh.scale.setScalar(o.life < 3 ? (Math.sin(o.t * 20) > 0 ? 1 : 0.4) : 1 + Math.sin(o.t * 5) * 0.1);
+      if (Math.random() < 0.2) fx.emit('add', o.mesh.position, { count: 1, color: 0x39ff7a, spread: 0.5, up: 1.5, life: [0.3, 0.6], size: [0.1, 0.2], intensity: 2 });
+      if (o.pos.distanceTo(pc) < P.radius + 1.3) {
+        P.hp = Math.min(P.maxHp, P.hp + (P.form === 'boy' ? 30 : 60));
+        G.audio.play('pickup');
+        fx.emit('add', o.pos, { count: 20, color: 0x39ff7a, spread: 4, life: [0.3, 0.6], size: [0.1, 0.2], intensity: 2.5 });
+        o.life = 0;
+      }
+      if (o.life <= 0) { this.scene.remove(o.mesh); this.orbs.splice(i, 1); }
+    }
+
+    this.waves.update(dt);
+  }
+
+  slam(e) {
+    // thrown or dropped robots crash
+    const c = this.center(e, new V3());
+    G.fx.dust(c, 10, 1.2);
+    G.fx.sparks(c, 0xffc060, 14, 9);
+    G.fx.shake(0.25);
+    G.audio.play('punch');
+    const wasThrown = e.thrown;
+    e.thrown = false; e.fallDmg = false;
+    e.kv.set(0, 0, 0);
+    e.stun = Math.max(e.stun, 1);
+    if (wasThrown) this.aoe(c, 3.5, 30, { exclude: e, knock: 8, up: 4 });
+    this.damage(e, wasThrown ? 50 : 15, {});
+  }
+
+  think(e, dt, dist, toP) {
+    const P = G.player, W = G.world;
+    const dir = toP.clone().divideScalar(Math.max(dist, 0.01));
+    const side = new V3(-dir.z, 0, dir.x);
+    const move = new V3();
+    e.strafeT -= dt;
+    if (e.strafeT <= 0) { e.strafe *= -1; e.strafeT = rand(2, 5); }
+    const pc = P.center(new V3());
+    const eye = this.center(e, new V3());
+    e.cd -= dt;
+
+    if (e.type === 'skitter') {
+      e.orbit += dt * 1.4 * e.strafe;
+      if (e.dart > 0) {
+        e.dart -= dt;
+        move.copy(dir).multiplyScalar(2.2);
+        if (dist < P.radius + e.radius + 0.5 && !e.bit) { e.bit = true; P.hurt(6, 'melee', { attacker: e }); G.audio.play('hit'); }
+      } else {
+        const tgt = new V3(P.pos.x + Math.cos(e.orbit) * 5.5, 0, P.pos.z + Math.sin(e.orbit) * 5.5);
+        move.subVectors(tgt, e.pos).setY(0);
+        if (move.length() > 1) move.normalize();
+        if (e.cd <= 0 && dist < 9) { e.dart = 0.45; e.bit = false; e.cd = rand(1.2, 2.2); }
+      }
+      e.oilT -= dt;
+      if (e.oilT <= 0) { e.oilT = rand(4, 7); W.addZone('oil', e.pos.x, e.pos.z, 1.8, 35); }
+    } else if (e.type === 'boss') {
+      if (dist > e.range) move.copy(dir); else if (dist < 14) move.copy(dir).negate().multiplyScalar(0.5); else move.copy(side).multiplyScalar(0.4 * e.strafe);
+      this.bossThink(e, dt, dist, pc);
+    } else {
+      if (dist > e.range * 0.85) move.copy(dir);
+      else if (dist < e.range * 0.4) move.copy(dir).negate();
+      else move.copy(side).multiplyScalar(e.strafe * 0.7);
+      if (e.type === 'trooper') {
+        if (e.burst > 0) {
+          e.burstT -= dt;
+          if (e.burstT <= 0) { this.fireBullet(e); e.burst--; e.burstT = 0.13; }
+        } else if (e.cd <= 0 && dist < e.range && !W.lineBlocked(eye, pc)) { e.burst = 3; e.burstT = 0; e.cd = rand(1.6, 2.6); }
+        if (e.burst > 0) move.multiplyScalar(0.3);
+      } else if (e.type === 'soaker') {
+        if (e.burst > 0) {
+          e.burstT -= dt;
+          if (e.burstT <= 0) { this.fireWater(e); e.burst--; e.burstT = 0.11; }
+        } else if (e.cd <= 0 && dist < e.range + 4 && !W.lineBlocked(eye, pc)) { e.burst = 7; e.burstT = 0; e.cd = rand(2.2, 3.4); }
+      } else if (e.type === 'lancer') {
+        if (e.charge > 0) {
+          e.charge -= dt;
+          e.aimPt.lerp(pc, 1 - Math.exp(-dt * 2.2));
+          const m = e.P.muzzle.getWorldPosition(new V3());
+          if (Math.random() < 0.8) G.fx.beam(m, e.aimPt.clone().sub(m).setLength(60).add(m), 0xff2050, 0.025, 0.05, 2);
+          e.P.lens.scale.setScalar(1 + (0.9 - e.charge) * 0.8);
+          if (e.charge <= 0) { this.fireLaser(e, m, e.aimPt); e.cd = rand(3, 4.5); e.P.lens.scale.setScalar(1); }
+          move.set(0, 0, 0);
+        } else if (e.cd <= 0 && dist < e.range && !W.lineBlocked(eye, pc)) {
+          e.charge = 0.9; e.aimPt.copy(pc).add(new V3(rand(-3, 3), 0, rand(-3, 3)));
+          G.audio.play('laserCharge', 0.2);
+        }
+      } else if (e.type === 'howler') {
+        if (e.cd <= 0 && dist < e.range + 3) { this.fireSonic(e, eye.clone().setY(e.pos.y + 1.1)); e.cd = rand(2.6, 3.4); e.pulse = 0.4; }
+      }
+    }
+    if (e.detour > 0) { e.detour -= dt; move.copy(side).multiplyScalar(e.detourDir).addScaledVector(dir, 0.3); }
+    if (move.lengthSq() > 1) move.normalize();
+    e.pos.addScaledVector(move, e.speed * dt);
+    e.moving = move.length();
+    if (e.flying) {
+      const gy = W.groundY(e.pos.x, e.pos.z, 999);
+      const ty = Math.max(gy + 4, e.altitude) + Math.sin(e.t * 1.3) * 0.6;
+      e.pos.y = damp(e.pos.y, ty, 2, dt);
+    }
+  }
+
+  bossThink(e, dt, dist, pc) {
+    const P = G.player;
+    // summon adds at health thresholds
+    const frac = e.hp / e.maxHp;
+    if ((frac < 0.66 && e.summoned < 1) || (frac < 0.33 && e.summoned < 2)) {
+      e.summoned++;
+      for (let k = 0; k < 4; k++) this.spawn('skitter', e.pos.x + rand(-4, 4), e.pos.z + rand(-4, 4));
+      G.hud.toast('The Warden deploys skitters!', 1.6);
+    }
+    if (e.act) {
+      const a = e.act;
+      a.t += dt;
+      if (a.kind === 'lasers') {
+        const lenses = e.P.lenses.map((l) => l.getWorldPosition(new V3()));
+        a.pts.forEach((p, i) => p.lerp(pc.clone().add(a.offs[i]), 1 - Math.exp(-dt * 2)));
+        if (a.t < 1.1) { if (Math.random() < 0.8) lenses.forEach((l, i) => G.fx.beam(l, a.pts[i].clone().sub(l).setLength(80).add(l), 0xff2050, 0.03, 0.05, 2)); }
+        else { lenses.forEach((l, i) => this.fireLaser(e, l, a.pts[i])); e.act = null; }
+      } else if (a.kind === 'water') {
+        a.n = a.n ?? 0; a.next = a.next ?? 0;
+        if (a.t >= a.next && a.n < 12) { this.fireWater(e, e.P.water.localToWorld(new V3(0, 0, 1.3))); a.n++; a.next += 0.08; }
+        if (a.n >= 12) e.act = null;
+      } else if (a.kind === 'sonic') {
+        a.n = a.n ?? 0; a.next = a.next ?? 0;
+        if (a.t >= a.next && a.n < 3) { this.fireSonic(e, e.P.dishG.localToWorld(new V3(0, 0, 1)).setY(e.pos.y + 1.2), 28, 13); a.n++; a.next += 0.45; e.pulse = 0.4; }
+        if (a.n >= 3) e.act = null;
+      } else if (a.kind === 'missiles') {
+        a.n = a.n ?? 0; a.next = a.next ?? 0;
+        if (a.t >= a.next && a.n < 6) { this.fireMissile(e, e.body.localToWorld(new V3(a.n % 2 ? 1.2 : -1.2, 9.2, -1.6))); a.n++; a.next += 0.15; G.audio.play('whoosh', 0.05); }
+        if (a.n >= 6) e.act = null;
+      } else if (a.kind === 'stomp') {
+        if (a.t > 0.6) {
+          G.fx.ring(new V3(e.pos.x, 0.3, e.pos.z), 0xffe0c0, 2, 16, 0.6, { intensity: 1.4 });
+          G.fx.dust(e.pos.clone().setY(0.3), 30, 3);
+          G.fx.decal('crater', e.pos.x, e.pos.z, 9, 40);
+          G.fx.shake(0.9);
+          G.audio.play('land');
+          if (dist < 16 && P.pos.y < 1.2) { P.hurt(20, 'explosion'); P.vel.y = 9; P.onGround = false; }
+          G.world.smash(e.pos, 6);
+          e.act = null;
+        }
+      }
+      return;
+    }
+    if (e.cd > 0) return;
+    const options = ['lasers', 'water', 'sonic', 'missiles'];
+    if (dist < 14) options.push('stomp', 'stomp');
+    const kind = pick(options);
+    e.act = { kind, t: 0 };
+    if (kind === 'lasers') { e.act.offs = [new V3(-3, 0, 0), new V3(0, 0, 0), new V3(3, 0, 0)]; e.act.pts = e.act.offs.map((o) => pc.clone().add(o)); G.audio.play('laserCharge'); }
+    if (kind === 'stomp') { e.kv.y = 0; G.hud.toast('The Warden rears up!', 0.8); }
+    e.cd = rand(2.2, 3.4);
+  }
+
+  animate(e, dt, disabled) {
+    const P = e.P, r = e.root;
+    r.position.copy(e.pos);
+    r.rotation.y = e.yaw;
+    e.phase += dt * (e.moving || 0) * e.speed * (e.type === 'skitter' ? 1.6 : 1.4);
+    const s = Math.sin(e.phase);
+    if (P.legs) {
+      if (e.type === 'skitter') P.legs.forEach((L) => { L.rotation.y = Math.sin(e.phase * 2 + L.userData.row * 2 + (L.userData.s > 0 ? 0 : Math.PI)) * 0.5; });
+      else if (e.type === 'lancer' || e.type === 'boss') P.legs.forEach((L, i) => { L.rotation.x = Math.sin(e.phase * 0.7 + i * 1.6) * 0.18; });
+      else { P.legs[0].rotation.x = s * 0.6; P.legs[1].rotation.x = -s * 0.6; }
+    }
+    if (e.type === 'trooper') {
+      const aiming = e.burst > 0 || e.cd < 0.5;
+      P.gunArm.rotation.x = damp(P.gunArm.rotation.x, aiming ? -1.5 : -0.2 + s * 0.3, 10, dt);
+      P.armL.rotation.x = -s * 0.4;
+    }
+    if (e.type === 'soaker') { P.rotors.forEach((b, i) => (b.rotation.y += dt * 40 * (i ? 1 : -1))); e.body.rotation.z = Math.sin(e.t * 1.7) * 0.1; e.body.rotation.x = e.moving * 0.2; }
+    if (e.type === 'howler' || e.type === 'boss') {
+      e.pulse = Math.max(0, (e.pulse || 0) - dt);
+      if (P.core) P.core.scale.setScalar(1 + e.pulse * 0.8 + Math.sin(e.t * 12) * 0.04);
+    }
+    if (e.type === 'lancer' && e.charge <= 0) P.cannon.rotation.x = 0;
+    // statuses
+    const lying = e.trip > 0 && !e.grabbed;
+    e.body.rotation.x = damp(e.body.rotation.x, lying ? -1.45 : (e.type === 'soaker' ? e.body.rotation.x : 0), 12, dt);
+    if (e.grabbed) { e.body.rotation.z = Math.sin(e.t * 25) * 0.15; }
+    else if (e.type !== 'soaker') e.body.rotation.z = e.lifted > 0 ? Math.sin(e.t * 9) * 0.5 : damp(e.body.rotation.z, 0, 8, dt);
+    if (e.thrown) { e.body.rotation.x += dt * 12; }
+    P.tie.visible = e.tied > 0;
+    if (P.tie.visible) {
+      P.tie.scale.setScalar(e.radius + 0.25);
+      P.tie.position.y = e.flying ? 0 : e.height * 0.5 + Math.sin(e.t * 6) * 0.15;
+      P.tie.rotation.y += dt * 4;
+    }
+    if (e.stun > 0 && !e.caged && !e.tied && Math.random() < 0.3) {
+      const a = e.t * 6;
+      G.fx.emit('add', new V3(e.pos.x + Math.cos(a) * 0.5, e.pos.y + (e.flying ? 0.8 : e.height + 0.3), e.pos.z + Math.sin(a) * 0.5), { count: 1, color: 0xffe060, spread: 0.1, life: [0.2, 0.3], size: [0.12, 0.18], intensity: 2.5 });
+    }
+    e.hitFlash = Math.max(0, e.hitFlash - dt);
+    P.metal.emissiveIntensity = e.hitFlash > 0 ? 1.2 : 0;
+    // health bar
+    const hb = P.hb;
+    hb.visible = e.hp < e.maxHp || e.type === 'boss';
+    if (hb.visible) {
+      hb.position.set(0, e.flying ? 1.1 : e.height + 0.5, 0);
+      hb.quaternion.copy(r.quaternion).invert().multiply(G.camera.quaternion);
+      P.hbFg.scale.x = Math.max(0.001, e.hp / e.maxHp);
+    }
+  }
+}
+
+// ------------------------------------------------------------------ waves
+class Waves {
+  constructor(en) {
+    this.en = en; this.i = -1; this.state = 'idle'; this.t = 0; this.queue = []; this.spawnT = 0;
+  }
+  start() { this.next(); }
+  get total() { return WAVES.length; }
+  next() {
+    this.i++;
+    if (this.i >= WAVES.length) { this.state = 'done'; G.gameOver(true); return; }
+    const w = WAVES[this.i];
+    this.queue = [];
+    for (const k in w.list) for (let n = 0; n < w.list[k]; n++) this.queue.push(k);
+    this.queue.sort(() => Math.random() - 0.5);
+    const bi = this.queue.indexOf('boss');
+    if (bi > 0) { this.queue.splice(bi, 1); this.queue.unshift('boss'); }
+    this.state = 'intro'; this.t = 3.2;
+    G.hud.banner(`WAVE ${this.i + 1}`, w.name, 3, w.list.boss ? '#ff4a8a' : '#ffffff');
+    G.audio.play('wave');
+    G.world.setRain(!!w.rain);
+    if (w.rain) setTimeout(() => G.hud.toast('A storm rolls in…', 1.8), 1200);
+    if (w.hint) setTimeout(() => G.hud.toast(w.hint, 4.5), w.rain ? 3300 : 1600);
+  }
+  spawnOne() {
+    const type = this.queue.shift();
+    const pp = G.player.pos;
+    let cands = SPAWNS.filter(([x, z]) => Math.hypot(x - pp.x, z - pp.z) > 55);
+    if (!cands.length) cands = SPAWNS;
+    const [x, z] = pick(cands);
+    this.en.spawn(type, x + rand(-3, 3), z + rand(-3, 3));
+  }
+  update(dt) {
+    if (this.state === 'idle' || this.state === 'done') return;
+    const alive = this.en.list.length;
+    if (this.state === 'intro') {
+      this.t -= dt;
+      if (this.t <= 0) { this.state = 'spawning'; this.spawnT = 0; }
+    } else if (this.state === 'spawning' || this.state === 'fighting') {
+      if (this.queue.length) {
+        this.spawnT -= dt;
+        if (this.spawnT <= 0 && alive < 14) { this.spawnOne(); this.spawnT = 0.75; }
+      } else this.state = 'fighting';
+      if (!this.queue.length && alive === 0) {
+        this.state = 'clear'; this.t = 6;
+        const bonus = 500 * (this.i + 1);
+        G.score += bonus;
+        if (this.i < WAVES.length - 1) G.hud.banner('WAVE CLEAR', `+${bonus} bonus`, 3, '#39ff7a');
+        G.audio.play('pickup');
+        if (G.player.form === 'boy') G.player.hp = G.player.maxHp;
+        else G.player.boyHp = 100;
+      }
+    } else if (this.state === 'clear') {
+      this.t -= dt;
+      if (this.t <= 0) this.next();
+    }
+    const w = WAVES[Math.min(this.i, WAVES.length - 1)];
+    const left = alive + this.queue.length;
+    const boss = this.en.list.find((e) => e.type === 'boss');
+    G.hud.setWave(`WAVE ${this.i + 1}/${WAVES.length} · ${w.name.toUpperCase()}`,
+      this.state === 'clear' ? 'Next wave incoming…' : boss ? `WARDEN ${Math.ceil(boss.hp / boss.maxHp * 100)}% · ${left - 1} others` : `${left} robot${left === 1 ? '' : 's'} left`);
+  }
+}
