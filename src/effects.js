@@ -3,25 +3,70 @@ import { G } from './state.js';
 import { rand, canvasTex, V3, clamp } from './util.js';
 
 // ---------------- Particles (GPU points, CPU sim) ----------------
+// Big particles (smoke, flame, steam, dust) use rotating billowy noise puffs from a
+// 2x2 atlas; small ones (sparks, embers) stay crisp round dots.
 const PVERT = `
-attribute float psize; attribute float palpha; attribute vec3 pcolor;
-varying float vA; varying vec3 vC;
+attribute float psize; attribute float palpha; attribute vec3 pcolor; attribute float pseed;
+varying float vA; varying vec3 vC; varying float vSeed; varying float vSize;
 uniform float uScale;
 void main(){
-  vA = palpha; vC = pcolor;
+  vA = palpha; vC = pcolor; vSeed = pseed; vSize = psize;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_PointSize = psize * uScale / max(-mv.z, 0.1);
   gl_Position = projectionMatrix * mv;
 }`;
 const PFRAG = `
-varying float vA; varying vec3 vC;
+uniform sampler2D uPuff; uniform float uTime; uniform float uAdd;
+varying float vA; varying vec3 vC; varying float vSeed; varying float vSize;
 void main(){
-  vec2 d = gl_PointCoord - 0.5;
-  float r = length(d);
+  vec2 p = gl_PointCoord - 0.5;
+  float ang = vSeed * 6.2831 + uTime * (vSeed - 0.5) * 1.4;
+  float c = cos(ang), s = sin(ang);
+  p = mat2(c, -s, s, c) * p;
+  float r = length(p);
   if (r > 0.5) discard;
-  float a = smoothstep(0.5, 0.0, r);
-  gl_FragColor = vec4(vC, a * vA);
+  float idx = floor(vSeed * 3.999);
+  vec2 cell = vec2(mod(idx, 2.0), floor(idx / 2.0));
+  vec4 t = texture2D(uPuff, (clamp(p, -0.49, 0.49) + 0.5) * 0.5 + cell * 0.5);
+  float dotA = smoothstep(0.5, 0.0, r);
+  float k = smoothstep(0.12, 0.45, vSize);
+  float a = mix(dotA, t.a, k);
+  // normal-blended smoke gets self-shadowing from the puff's baked shading
+  vec3 col = vC * mix(vec3(1.0), mix(t.rgb, vec3(1.0), uAdd), k);
+  gl_FragColor = vec4(col, a * vA);
 }`;
+let _puff = null;
+function puffAtlas() {
+  if (_puff) return _puff;
+  const S = 256, H = S / 2;
+  const c = document.createElement('canvas'); c.width = c.height = S;
+  const g = c.getContext('2d');
+  const img = g.createImageData(S, S);
+  // value-noise billows, lit from the top-left so smoke reads as a volume
+  const grid = (n, seed) => { const a = new Float32Array((n + 1) * (n + 1)); let x = seed * 9301 + 49297; for (let i = 0; i < a.length; i++) { x = (x * 9301 + 49297) % 233280; a[i] = x / 233280; } return a; };
+  const nz = (gr, n, u, v) => { const x = u * n, y = v * n, xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi; const sx = xf * xf * (3 - 2 * xf), sy = yf * yf * (3 - 2 * yf); const at = (i, j) => gr[Math.min(j, n) * (n + 1) + Math.min(i, n)]; return (at(xi, yi) * (1 - sx) + at(xi + 1, yi) * sx) * (1 - sy) + (at(xi, yi + 1) * (1 - sx) + at(xi + 1, yi + 1) * sx) * sy; };
+  for (let q = 0; q < 4; q++) {
+    const grs = [grid(4, q * 7 + 1), grid(8, q * 7 + 2), grid(16, q * 7 + 3), grid(32, q * 7 + 4)];
+    const ox = (q % 2) * H, oy = Math.floor(q / 2) * H;
+    for (let y = 0; y < H; y++) for (let x = 0; x < H; x++) {
+      const u = x / H, v = y / H;
+      let n = 0, amp = 0.5;
+      for (let o = 0; o < 4; o++) { n += Math.abs(nz(grs[o], 4 << o, u, v) * 2 - 1) * amp; amp *= 0.5; }
+      n = 1 - n; // billowy
+      const dx = u - 0.5, dy = v - 0.5, r = Math.sqrt(dx * dx + dy * dy) * 2;
+      const fall = Math.max(0, 1 - r * r) ** 1.4;
+      const a = Math.max(0, Math.min(1, (n * 1.35 - 0.38) * fall * 1.6));
+      const light = Math.max(0.35, Math.min(1, 0.75 - dx * 0.6 - dy * 0.6 + (n - 0.5) * 0.5));
+      const k = ((oy + y) * S + ox + x) * 4;
+      img.data[k] = img.data[k + 1] = img.data[k + 2] = light * 255;
+      img.data[k + 3] = a * 255;
+    }
+  }
+  g.putImageData(img, 0, 0);
+  _puff = new THREE.CanvasTexture(c);
+  _puff.colorSpace = THREE.NoColorSpace;
+  return _puff;
+}
 
 class Particles {
   constructor(max, blending) {
@@ -31,6 +76,7 @@ class Particles {
     this.size = new Float32Array(max);
     this.alpha = new Float32Array(max);
     this.vel = new Float32Array(max * 3);
+    this.seed = new Float32Array(max);
     this.life = new Float32Array(max);
     this.maxLife = new Float32Array(max);
     this.s0 = new Float32Array(max);
@@ -47,9 +93,11 @@ class Particles {
     geo.setAttribute('pcolor', this.aCol);
     geo.setAttribute('psize', this.aSize);
     geo.setAttribute('palpha', this.aAlpha);
+    this.aSeed = new THREE.BufferAttribute(this.seed, 1).setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('pseed', this.aSeed);
     this.mat = new THREE.ShaderMaterial({
       vertexShader: PVERT, fragmentShader: PFRAG,
-      uniforms: { uScale: { value: innerHeight * 0.9 } },
+      uniforms: { uScale: { value: innerHeight * 0.9 }, uPuff: { value: puffAtlas() }, uTime: { value: 0 }, uAdd: { value: blending === THREE.AdditiveBlending ? 1 : 0 } },
       transparent: true, depthWrite: false, blending,
     });
     this.points = new THREE.Points(geo, this.mat);
@@ -67,6 +115,7 @@ class Particles {
     this.s0[i] = s0; this.s1[i] = s1; this.a0[i] = a;
     this.grav[i] = grav; this.drag[i] = drag;
     this.size[i] = s0; this.alpha[i] = a;
+    this.seed[i] = Math.random();
   }
   update(dt) {
     let i = 0;
@@ -87,7 +136,8 @@ class Particles {
       i++;
     }
     this.geo.setDrawRange(0, this.n);
-    for (const a of [this.aPos, this.aCol, this.aSize, this.aAlpha]) a.needsUpdate = true;
+    this.mat.uniforms.uTime.value += dt;
+    for (const a of [this.aPos, this.aCol, this.aSize, this.aAlpha, this.aSeed]) a.needsUpdate = true;
   }
   copy(from, to) {
     const f3 = from * 3, t3 = to * 3;
@@ -98,6 +148,7 @@ class Particles {
     this.s0[to] = this.s0[from]; this.s1[to] = this.s1[from]; this.a0[to] = this.a0[from];
     this.grav[to] = this.grav[from]; this.drag[to] = this.drag[from];
     this.size[to] = this.size[from]; this.alpha[to] = this.alpha[from];
+    this.seed[to] = this.seed[from];
   }
 }
 

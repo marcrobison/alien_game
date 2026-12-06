@@ -3,6 +3,7 @@ import { G } from './state.js';
 import { V3, rand, pick, clamp, lerp, damp, turnToward, wrapAngle, pointSegDist, dirFromYaw } from './util.js';
 import { ROADS } from './world.js';
 import { detailNormal, wornRoughness } from './textures.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const _v = new V3(), _v2 = new V3(), _v3 = new V3();
 
@@ -44,8 +45,18 @@ function mats() {
   };
   return M;
 }
+// Machined armour: every block gets bevelled edges that catch highlights (geometry cached by size).
+const _boxes = new Map();
+function boxGeo(w, h, d) {
+  const key = `${w}|${h}|${d}`;
+  if (!_boxes.has(key)) {
+    const r = Math.min(w, h, d) * 0.18;
+    _boxes.set(key, r < 0.012 ? new THREE.BoxGeometry(w, h, d) : new RoundedBoxGeometry(w, h, d, 2, r));
+  }
+  return _boxes.get(key);
+}
 function box(p, w, h, d, mat, x = 0, y = 0, z = 0) {
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  const m = new THREE.Mesh(boxGeo(w, h, d), mat);
   m.position.set(x, y, z); m.castShadow = true; p.add(m); return m;
 }
 function piv(p, x = 0, y = 0, z = 0) { const g = new THREE.Group(); g.position.set(x, y, z); p.add(g); return g; }

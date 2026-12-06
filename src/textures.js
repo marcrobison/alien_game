@@ -458,6 +458,7 @@ export function detailNormal(kind, size = 256) {
   else if (kind === 'denim') { const a = fbm(size, 64, 2, 44); f = (i) => { const x = i % size, y = (i / size) | 0; return 0.5 + 0.3 * Math.sin((x + y) * 0.9) + a[i] * 0.3; }; }
   else if (kind === 'metal') { const a = fbm(size, 8, 4, 45), s = fbm(size, 128, 1, 46); f = (i) => a[i] * 0.3 + s[i] * 0.15 + 0.4; }
   else if (kind === 'carapace') { const a = fbm(size, 8, 4, 47); f = (i) => a[i]; }
+  else if (kind === 'hair') { const a = fbm(size, 4, 3, 48), b = fbm(size, 64, 2, 49); f = (i) => { const x = i % size, y = (i / size) | 0; return 0.5 + 0.35 * Math.sin(x * 1.7 + a[i] * 30 + b[i] * 4) * (0.6 + 0.4 * Math.sin(y * 0.05 + x * 0.2)); }; }
   for (let i = 0; i < size * size; i++) { const v = f(i) * 255; d.data[i * 4] = d.data[i * 4 + 1] = d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
   hg.putImageData(d, 0, 0);
   if (kind === 'metal') {
@@ -468,7 +469,7 @@ export function detailNormal(kind, size = 256) {
     hg.strokeStyle = 'rgba(255,255,255,0.5)'; hg.lineWidth = 0.7;
     for (let k = 0; k < 40; k++) { const x = Math.random() * size, y = Math.random() * size, a = Math.random() * 6.28, l = 5 + Math.random() * 30; hg.beginPath(); hg.moveTo(x, y); hg.lineTo(x + Math.cos(a) * l, y + Math.sin(a) * l); hg.stroke(); }
   }
-  const strength = { skin: 1.2, knit: 3, denim: 2.5, metal: 2, carapace: 1.5 }[kind];
+  const strength = { skin: 1.2, knit: 3, denim: 2.5, metal: 2, carapace: 1.5, hair: 2.5 }[kind];
   return tex(normalFromHeight(hgt, strength), false);
 }
 
@@ -548,4 +549,21 @@ export function waterNormal(size = 256) {
   for (let i = 0; i < size * size; i++) { const v = (a[i] * 0.6 + b[i] * 0.4) * 255; d.data[i * 4] = d.data[i * 4 + 1] = d.data[i * 4 + 2] = v; d.data[i * 4 + 3] = 255; }
   hg.putImageData(d, 0, 0);
   return tex(normalFromHeight(hgt, 2), false);
+}
+
+// Eyeball texture: sclera with veins, iris, pupil (equirect: front of a SphereGeometry is u=0.25)
+export function eyeTexture(irisHue = 28) {
+  const W = 256, H = 128, c = canvas(W, H), g = c.getContext('2d');
+  g.fillStyle = '#f1ece6'; g.fillRect(0, 0, W, H);
+  g.strokeStyle = 'rgba(190,60,60,0.25)'; g.lineWidth = 0.7;
+  for (let k = 0; k < 14; k++) { g.beginPath(); let x = Math.random() * W, y = Math.random() * H; g.moveTo(x, y); for (let s = 0; s < 6; s++) { x += (Math.random() - 0.5) * 16; y += (Math.random() - 0.5) * 8; g.lineTo(x, y); } g.stroke(); }
+  const cx = W * 0.25, cy = H / 2, r = 27;
+  const ig = g.createRadialGradient(cx, cy, 2, cx, cy, r);
+  ig.addColorStop(0, `hsl(${irisHue},55%,38%)`); ig.addColorStop(0.7, `hsl(${irisHue},50%,26%)`); ig.addColorStop(1, `hsl(${irisHue},40%,12%)`);
+  g.fillStyle = ig; g.beginPath(); g.ellipse(cx, cy, r, r, 0, 0, 6.283); g.fill();
+  g.strokeStyle = `hsla(${irisHue + 10},60%,55%,0.35)`; g.lineWidth = 0.8;
+  for (let k = 0; k < 40; k++) { const a = (k / 40) * 6.283; g.beginPath(); g.moveTo(cx + Math.cos(a) * 10, cy + Math.sin(a) * 7); g.lineTo(cx + Math.cos(a) * (r - 2), cy + Math.sin(a) * (r - 2)); g.stroke(); }
+  g.fillStyle = '#050505'; g.beginPath(); g.arc(cx, cy, 10, 0, 6.283); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.9)'; g.beginPath(); g.arc(cx - 4, cy - 4, 2.2, 0, 6.283); g.fill();
+  return tex(c, true, false);
 }

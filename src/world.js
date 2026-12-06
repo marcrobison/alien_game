@@ -4,6 +4,33 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { V3, rand, randInt, pick, clamp, noiseTex, boxWorldUV, canvasTex, lerp } from './util.js';
 import { asphaltSet, sidewalkSet, grassSet, facadeSet, storefrontSet, detailNormal, wornRoughness, leafCard, grassCard, barkSet, waterNormal } from './textures.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { sculpt, rbox, union, sub, inter } from './sculpt.js';
+
+// Car body sculpted as one shell: sloped windshield & rear glass, tumblehome, wheel arches,
+// window openings cut through the paint so the inset glass shows through.
+function carGeometries() {
+  const plane = (nz, ny, z0, y0) => { const l = Math.hypot(nz, ny); return (x, y, z) => (nz * (z - z0) + ny * (y - y0)) / l; };
+  const lower = rbox([0, 0.66, 0], [0.98, 0.34, 2.12], 0.2);
+  const cabinBox = rbox([0, 1.18, -0.3], [0.86, 0.34, 1.35], 0.22);
+  const front = plane(0.55, 0.7, 0.85, 0.95), rear = plane(-0.55, 0.45, -1.55, 0.95);
+  const tumble = (x, y, z) => Math.abs(x) - (0.86 - Math.max(0, y - 1.0) * 0.3);
+  const cabin = inter(0.06, inter(0.1, inter(0.1, cabinBox, front), rear), tumble);
+  let shell = union(0.14, lower, cabin);
+  for (const zc of [1.35, -1.35]) shell = sub(0.05, shell, (x, y, z) => Math.hypot(y - 0.38, z - zc) - 0.47);
+  const sideMask = (x) => 0.56 - Math.abs(x);
+  const cuts = union(0,
+    inter(0.02, rbox([0, 1.27, 0.12], [1.3, 0.16, 0.38], 0.04), sideMask),
+    inter(0.02, rbox([0, 1.27, -0.78], [1.3, 0.16, 0.34], 0.04), sideMask),
+    inter(0.02, rbox([0, 1.24, 0.8], [0.7, 0.19, 0.6], 0.05), (x, y, z) => 0.4 - z),
+    inter(0.02, rbox([0, 1.24, -1.5], [0.68, 0.17, 0.5], 0.05), (x, y, z) => z + 1.2));
+  const paint = sub(0.02, shell, cuts);
+  const glass = (x, y, z) => cabin(x, y, z) + 0.03;
+  const B = [[-1.1, 0.2, -2.3], [1.1, 1.65, 2.3]];
+  return {
+    paint: sculpt(paint, B[0], B[1], 0.075, { uv: 'box', uvScale: 0.5 }),
+    glass: sculpt(glass, [-1.0, 0.85, -1.9], [1.0, 1.65, 1.2], 0.075, { uv: 'box' }),
+  };
+}
 
 export const ROADS = [-60, 0, 60];
 export const ROAD_HALF = 7;
@@ -503,7 +530,8 @@ export class World {
     const bodyMat = new THREE.MeshPhysicalMaterial({ color, metalness: 0.55, roughness: 0.42, clearcoat: 1, clearcoatRoughness: 0.06, envMapIntensity: 1.2 });
     if (!this._carShared) {
       this._carShared = {
-        body: new RoundedBoxGeometry(2.0, 0.75, 4.3, 3, 0.2), cabin: new RoundedBoxGeometry(1.75, 0.66, 2.3, 3, 0.22),
+        ...(() => { const g = carGeometries(); return { body: g.paint, cabin: g.glass }; })(),
+        grille: new RoundedBoxGeometry(1.1, 0.22, 0.06, 2, 0.02),
         wheel: new THREE.CylinderGeometry(0.38, 0.38, 0.3, 12).rotateZ(Math.PI / 2),
         glass: new THREE.MeshPhysicalMaterial({ color: 0x0c1218, metalness: 0.1, roughness: 0.03, clearcoat: 1, envMapIntensity: 1.6 }),
         tire: new THREE.MeshStandardMaterial({ color: 0x161616, roughness: 0.85 }),
@@ -517,8 +545,9 @@ export class World {
       };
     }
     const C = this._carShared;
-    const body = new THREE.Mesh(C.body, bodyMat); body.position.y = 0.72; body.castShadow = true; g.add(body);
-    const cab = new THREE.Mesh(C.cabin, C.glass); cab.position.set(0, 1.4, -0.2); cab.castShadow = true; g.add(cab);
+    const body = new THREE.Mesh(C.body, bodyMat); body.castShadow = true; body.receiveShadow = true; g.add(body);
+    const cab = new THREE.Mesh(C.cabin, C.glass); g.add(cab);
+    const gr = new THREE.Mesh(C.grille, C.bumper); gr.position.set(0, 0.72, 2.11); g.add(gr);
     if (!C.wheels) {
       const at = (geo, pts) => mergeGeometries(pts.map(([x, y, z]) => geo.clone().translate(x, y, z)));
       C.wheels = at(C.wheel, [[-0.95, 0.38, 1.35], [0.95, 0.38, 1.35], [-0.95, 0.38, -1.35], [0.95, 0.38, -1.35]]);

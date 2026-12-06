@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { G } from './state.js';
 import { emblemTexture, magmaTextures, rand, clamp, lerp } from './util.js';
-import { detailNormal, wornRoughness } from './textures.js';
+import { detailNormal, wornRoughness, eyeTexture } from './textures.js';
+import { sculpt, sphere, ellipsoid, cone, rbox, torus, union, sub, inter, mirrorX, bumpy, surfaceZ } from './sculpt.js';
 
 // ---------------------------------------------------------------- helpers
 const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, ...o });
@@ -30,6 +32,15 @@ function pivot(parent, x = 0, y = 0, z = 0) {
   return g;
 }
 const cap = (r, len, seg = 8) => new THREE.CapsuleGeometry(r, len, 4, seg);
+// Mesh resolution multiplier: builders of big, smooth forms raise it to save triangles.
+let RES = 1;
+// Sculpted (SDF-meshed) body part attached to a rig pivot.
+function part(parent, f, min, max, cell, mat, opts) {
+  const m = new THREE.Mesh(sculpt(f, min, max, cell * RES, opts), mat);
+  m.castShadow = true; m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
 
 export const WATCH_GREEN = new THREE.Color(0x39ff7a);
 
@@ -92,47 +103,124 @@ export function buildBoy() {
   const root = new THREE.Group();
   const body = pivot(root);
   body.scale.setScalar(0.9);
-  const skin = phys(0xd9a07a, 'skin', 2, { roughness: 0.55, sheen: 0.12, sheenColor: new THREE.Color(0xff9a80), sheenRoughness: 0.4, normalScale: new THREE.Vector2(0.3, 0.3) });
-  const hoodie = fabric(0xd8662a, 'knit', 5);
-  const hoodieDark = fabric(0xa84f1c, 'knit', 5);
-  const jeans = fabric(0x2f4258, 'denim', 4, { sheen: 0.4, normalScale: new THREE.Vector2(0.7, 0.7) });
-  const shoe = phys(0xf0f0f0, 'knit', 3, { roughness: 0.55, normalScale: new THREE.Vector2(0.3, 0.3) });
-  const sole = std(0x222222);
-  const hair = std(0x3b2516, { roughness: 0.9 });
-  const dark = std(0x111111);
+  const skin = phys(0xd39a74, 'skin', 6, { roughness: 0.5, sheen: 0.25, sheenColor: new THREE.Color(0xff8a70), sheenRoughness: 0.35, normalScale: new THREE.Vector2(0.25, 0.25) });
+  const hoodie = fabric(0xd8662a, 'knit', 9, { normalScale: new THREE.Vector2(0.4, 0.4) });
+  const hoodieDark = fabric(0xb4521c, 'knit', 9, { normalScale: new THREE.Vector2(0.4, 0.4) });
+  const jeans = fabric(0x2f4258, 'denim', 6, { sheen: 0.4, normalScale: new THREE.Vector2(0.7, 0.7) });
+  const shoe = fabric(0xc4c4c8, 'knit', 8, { sheen: 0.3, roughness: 0.7, normalScale: new THREE.Vector2(0.3, 0.3) });
+  const sole = std(0xcfccc6, { roughness: 0.85 });
+  const accentShoe = std(0x1f6fd1, { roughness: 0.6 });
+  const hair = phys(0x2b1a10, 'hair', 6, { roughness: 0.5, sheen: 1, sheenColor: new THREE.Color(0x8a6040), sheenRoughness: 0.3, normalScale: new THREE.Vector2(0.8, 0.8) });
+  const brow = std(0x2b1a10, { roughness: 0.9 });
+  const eyeMat = new THREE.MeshPhysicalMaterial({ map: eyeTexture(28), roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.02 });
+  const string = std(0xf0ece4, { roughness: 0.8 });
 
   const hips = pivot(body, 0, 0.8, 0);
-  const legs = [];
+  // pelvis in jeans
+  part(hips, union(0.05, ellipsoid([0, -0.02, 0], [0.165, 0.11, 0.11]), mirrorX(cone([0.095, -0.02, 0], [0.095, -0.12, 0], 0.085, 0.08))),
+    [-0.2, -0.16, -0.14], [0.2, 0.1, 0.14], 0.012, jeans);
+  const legs = [], knees = [];
   for (const s of [1, -1]) {
     const L = pivot(hips, s * 0.095, 0, 0);
-    add(L, cap(0.078, 0.52), jeans, 0, -0.36, 0);
-    add(L, new THREE.BoxGeometry(0.14, 0.09, 0.27), shoe, 0, -0.75, 0.05);
-    add(L, new THREE.BoxGeometry(0.15, 0.03, 0.28), sole, 0, -0.8, 0.05);
-    legs.push(L);
+    // thigh with a soft quad bulge
+    part(L, union(0.04, cone([0, 0, 0], [0, -0.37, 0.005], 0.082, 0.062), ellipsoid([0, -0.14, 0.02], [0.07, 0.13, 0.07])),
+      [-0.1, -0.42, -0.1], [0.1, 0.06, 0.1], 0.012, jeans);
+    const K = pivot(L, 0, -0.37, 0.005);
+    // shin with a little bunching at the hem
+    part(K, bumpy(union(0.03, cone([0, 0.02, 0], [0, -0.33, 0], 0.062, 0.056), torus([0, -0.31, 0], 0.052, 0.012)), 0.003, 40, 3),
+      [-0.08, -0.36, -0.08], [0.08, 0.07, 0.08], 0.011, jeans);
+    // sneaker: rounded upper with toe box and heel counter, separate sole and swoosh stripe
+    const upper = union(0.03, rbox([0, -0.385, 0.03], [0.05, 0.035, 0.11], 0.035), ellipsoid([0, -0.395, 0.12], [0.055, 0.032, 0.05]), cone([0, -0.35, -0.02], [0, -0.33, -0.02], 0.055, 0.05));
+    part(K, bumpy(upper, 0.0015, 60, 7), [-0.08, -0.44, -0.12], [0.08, -0.3, 0.2], 0.008, shoe);
+    part(K, rbox([0, -0.425, 0.035], [0.058, 0.014, 0.13], 0.012), [-0.08, -0.45, -0.11], [0.08, -0.4, 0.18], 0.008, sole, { uv: 'box', uvScale: 8 });
+    part(K, rbox([s * 0.05, -0.39, 0.04], [0.006, 0.012, 0.06], 0.005, [0.4, 0, 0]), [-0.09, -0.43, -0.04], [0.09, -0.35, 0.12], 0.006, accentShoe, { uv: 'box' });
+    for (let k = 0; k < 3; k++) add(K, new THREE.CapsuleGeometry(0.004, 0.06, 2, 6).rotateZ(Math.PI / 2), string, 0, -0.352 + k * -0.006, 0.07 + k * 0.025);
+    legs.push(L); knees.push(K);
   }
   const torso = pivot(hips, 0, 0, 0);
-  add(torso, cap(0.175, 0.3, 10), hoodie, 0, 0.33, 0, 1, 1, 0.78);
-  add(torso, new THREE.BoxGeometry(0.22, 0.1, 0.05), hoodieDark, 0, 0.2, 0.13);
-  add(torso, new THREE.TorusGeometry(0.12, 0.04, 6, 12, Math.PI), hoodieDark, 0, 0.58, -0.08).rotation.x = -0.6;
-  const head = pivot(torso, 0, 0.62, 0);
-  add(head, new THREE.SphereGeometry(0.16, 16, 12), skin, 0, 0.12, 0);
-  add(head, new THREE.SphereGeometry(0.17, 14, 10), hair, 0, 0.18, -0.025, 1.05, 0.82, 1.05);
-  for (let k = 0; k < 5; k++) {
-    const sp = add(head, new THREE.ConeGeometry(0.05, 0.14, 4), hair, -0.1 + k * 0.05, 0.27, 0.08 - Math.abs(k - 2) * 0.02);
-    sp.rotation.x = 1.1; sp.rotation.z = (k - 2) * 0.15;
-  }
-  for (const s of [-1, 1]) add(head, new THREE.SphereGeometry(0.022, 8, 6), dark, s * 0.058, 0.14, 0.145);
-  add(head, new THREE.BoxGeometry(0.06, 0.012, 0.01), dark, 0, 0.06, 0.155);
-  const arms = [];
+  // hoodie: chest, belly, shoulders, ribbed hem, gathered hood at the nape, with soft folds
+  const hood = union(0.04, torus([0, 0.6, -0.04], 0.085, 0.04), ellipsoid([0, 0.6, -0.11], [0.13, 0.08, 0.07]));
+  const shirt = union(0.07,
+    ellipsoid([0, 0.43, 0], [0.19, 0.16, 0.12]),
+    ellipsoid([0, 0.2, 0.005], [0.17, 0.2, 0.115]),
+    cone([-0.165, 0.525, -0.005], [0.165, 0.525, -0.005], 0.064),
+    cone([0, 0.02, 0], [0, 0.08, 0], 0.168), hood);
+  part(torso, bumpy(shirt, 0.005, 18, 11), [-0.27, -0.03, -0.2], [0.27, 0.68, 0.17], 0.012, hoodie);
+  // kangaroo pocket and drawstrings
+  part(torso, rbox([0, 0.17, 0.112], [0.12, 0.065, 0.012], 0.01, [-0.12, 0, 0]), [-0.14, 0.09, 0.08], [0.14, 0.25, 0.15], 0.007, hoodieDark, { uv: 'box', uvScale: 8 });
   for (const s of [1, -1]) {
-    const A = pivot(torso, s * 0.225, 0.5, 0);
-    add(A, cap(0.058, 0.34), hoodie, 0, -0.21, 0);
-    add(A, new THREE.SphereGeometry(0.062, 10, 8), skin, 0, -0.47, 0);
-    arms.push(A);
+    const d = add(torso, new THREE.CapsuleGeometry(0.0045, 0.15, 2, 6), string, s * 0.035, 0.49, 0.125);
+    d.rotation.set(0.12, 0, s * 0.06);
+    add(torso, new THREE.CylinderGeometry(0.006, 0.006, 0.025, 6), sole, s * 0.03, 0.4, 0.135);
+  }
+  // neck
+  part(torso, cone([0, 0.56, 0.0], [0, 0.69, 0.012], 0.048, 0.044), [-0.07, 0.5, -0.06], [0.07, 0.72, 0.08], 0.008, skin);
+
+  // ---- head: sculpted face
+  const head = pivot(torso, 0, 0.62, 0);
+  head.scale.setScalar(1.12); // kids' heads are big for their bodies
+  const cranium = ellipsoid([0, 0.175, -0.01], [0.103, 0.118, 0.122]);
+  let face = union(0.045,
+    cranium,
+    cone([0, 0.14, 0.035], [0, 0.066, 0.058], 0.084, 0.058),
+    mirrorX(sphere([0.047, 0.098, 0.074], 0.036)),
+    sphere([0, 0.05, 0.08], 0.03),
+    cone([-0.048, 0.158, 0.094], [0.048, 0.158, 0.094], 0.015));
+  face = union(0.012, face, cone([0, 0.125, 0.112], [0, 0.098, 0.124], 0.008, 0.013), mirrorX(sphere([0.01, 0.096, 0.118], 0.009)));
+  face = union(0.008, face, ellipsoid([0, 0.075, 0.103], [0.021, 0.007, 0.011]), ellipsoid([0, 0.063, 0.1], [0.019, 0.008, 0.011]));
+  face = sub(0.016, face, mirrorX(sphere([0.039, 0.134, 0.118], 0.021)));
+  face = sub(0.003, face, ellipsoid([0, 0.069, 0.112], [0.019, 0.002, 0.02]));
+  // eyelids hood the eyeballs so they sit in the face instead of bulging
+  face = union(0.006, face, mirrorX(ellipsoid([0.038, 0.146, 0.104], [0.022, 0.008, 0.016])), mirrorX(ellipsoid([0.038, 0.122, 0.104], [0.019, 0.006, 0.013])));
+  face = union(0.01, face, mirrorX(ellipsoid([0.104, 0.12, 0.0], [0.012, 0.031, 0.022])));
+  face = sub(0.006, face, mirrorX(ellipsoid([0.115, 0.12, 0.004], [0.006, 0.018, 0.012])));
+  part(head, face, [-0.13, -0.02, -0.15], [0.13, 0.31, 0.16], 0.0065, skin);
+  for (const s of [1, -1]) {
+    const e = add(head, new THREE.SphereGeometry(0.0155, 20, 14), eyeMat, s * 0.038, 0.132, 0.1);
+    e.rotation.y = s * 0.1; e.castShadow = false;
+    const b = add(head, new THREE.CapsuleGeometry(0.005, 0.03, 2, 6).rotateZ(Math.PI / 2), brow, s * 0.04, 0.162, 0.117);
+    b.rotation.z = s * -0.18; b.rotation.y = s * 0.25; b.castShadow = false;
+  }
+  // hair: a shell over the cranium above a hairline, tousled, with a fringe swept forward
+  const hairShell = inter(0.01, ellipsoid([0, 0.18, -0.012], [0.116, 0.132, 0.136]),
+    (x, y, z) => (z > 0.02 ? 0.2 - Math.abs(x) * 0.15 : 0.15 + z * 0.4 + Math.max(0, Math.abs(x) - 0.09) * 0.4) - y);
+  let hairF = union(0.02, hairShell,
+    cone([-0.04, 0.27, 0.07], [-0.02, 0.215, 0.118], 0.026, 0.01),
+    cone([0.01, 0.28, 0.08], [0.035, 0.22, 0.12], 0.026, 0.01),
+    cone([0.06, 0.26, 0.06], [0.08, 0.215, 0.105], 0.022, 0.009),
+    cone([0, 0.3, -0.02], [0.02, 0.32, -0.09], 0.03, 0.012));
+  hairF = bumpy(hairF, 0.008, 26, 21, 2);
+  part(head, hairF, [-0.14, 0.05, -0.16], [0.14, 0.34, 0.15], 0.0065, hair);
+
+  // ---- arms: sleeve, elbow, forearm, ribbed cuff, real hand
+  const arms = [], elbows = [], hands = [];
+  for (const s of [1, -1]) {
+    const A = pivot(torso, s * 0.205, 0.5, 0);
+    part(A, union(0.04, cone([0, 0.03, 0], [0, -0.25, 0], 0.07, 0.056), ellipsoid([0, -0.02, 0], [0.064, 0.07, 0.062])),
+      [-0.09, -0.3, -0.09], [0.09, 0.12, 0.09], 0.011, hoodie);
+    const E = pivot(A, 0, -0.26, 0);
+    const watchArm = s === 1;
+    const sleeveEnd = watchArm ? -0.135 : -0.19;
+    part(E, bumpy(cone([0, 0.03, 0], [0, sleeveEnd, 0.003], 0.056, 0.05), 0.004, 30, 5 + s), [-0.08, sleeveEnd - 0.06, -0.08], [0.08, 0.08, 0.08], 0.01, hoodie);
+    part(E, torus([0, sleeveEnd, 0.003], 0.045, 0.014), [-0.07, sleeveEnd - 0.03, -0.07], [0.07, sleeveEnd + 0.03, 0.07], 0.006, hoodieDark);
+    // wrist + hand (palm faces the body, thumb forward)
+    const inX = -s;
+    let hand = union(0.02,
+      cone([0, sleeveEnd + 0.01, 0], [0, -0.245, 0.004], 0.033, 0.03),
+      rbox([inX * 0.004, -0.275, 0.006], [0.017, 0.038, 0.033], 0.016));
+    for (let f = 0; f < 4; f++) {
+      const z = 0.024 - f * 0.016, len = [0.055, 0.062, 0.058, 0.046][f];
+      hand = union(0.008, hand, cone([inX * 0.004, -0.305, z], [inX * 0.014, -0.305 - len * 0.8, z * 0.9], 0.0085, 0.0072),
+        cone([inX * 0.014, -0.305 - len * 0.8, z * 0.9], [inX * 0.028, -0.3 - len, z * 0.85], 0.0072, 0.0065));
+    }
+    hand = union(0.012, hand, cone([inX * 0.012, -0.255, 0.03], [inX * 0.03, -0.29, 0.05], 0.012, 0.0085));
+    part(E, hand, [-0.07, -0.38, -0.05], [0.07, sleeveEnd + 0.04, 0.08], 0.0055, skin);
+    arms.push(A); elbows.push(E);
   }
   const watch = buildWatch();
-  watch.group.position.set(0, -0.39, 0);
-  arms[0].add(watch.group);
+  watch.group.position.set(0, -0.17, 0.003);
+  watch.group.scale.setScalar(0.85);
+  elbows[0].add(watch.group);
 
   const r = { phase: 0 };
   return {
@@ -141,22 +229,34 @@ export function buildBoy() {
       const sprint = st.speed > 8;
       const w = walk(r, st, dt, sprint ? 1.25 : 1.6, sprint ? 0.95 : 0.7, sprint ? 0.8 : 0.55);
       legs[0].rotation.x = w.legA; legs[1].rotation.x = -w.legA;
-      arms[0].rotation.set(-w.armA, 0, 0.08);
-      arms[1].rotation.set(w.armA, 0, -0.08);
+      // knees fold on the swing-through, elbows stay bent like a real stride
+      knees[0].rotation.x = w.b * (0.1 + (sprint ? 1.2 : 0.75) * Math.max(0, -w.c));
+      knees[1].rotation.x = w.b * (0.1 + (sprint ? 1.2 : 0.75) * Math.max(0, w.c));
+      arms[0].rotation.set(-w.armA, 0, 0.1);
+      arms[1].rotation.set(w.armA, 0, -0.1);
+      const elb = -(0.18 + (sprint ? 0.9 : 0.35) * w.b);
+      elbows[0].rotation.set(elb, 0, 0); elbows[1].rotation.set(elb, 0, 0);
       torso.rotation.x = sprint ? 0.25 * w.b : 0.05 * w.b;
-      hips.position.y = 0.8 + Math.abs(w.c) * 0.04 * w.b;
-      if (st.air) { legs[0].rotation.x = -0.5; legs[1].rotation.x = 0.3; arms[0].rotation.z = 0.6; arms[1].rotation.z = -0.6; }
+      hips.position.y = 0.8 + Math.abs(w.c) * 0.04 * w.b - w.b * 0.012;
+      // idle breathing
+      torso.scale.set(1, 1 + Math.sin(st.t * 2.2) * 0.006 * (1 - w.b), 1 + Math.sin(st.t * 2.2) * 0.012 * (1 - w.b));
+      if (st.air) {
+        legs[0].rotation.x = -0.55; legs[1].rotation.x = 0.3; knees[0].rotation.x = 0.9; knees[1].rotation.x = 0.4;
+        arms[0].rotation.z = 0.6; arms[1].rotation.z = -0.6;
+      }
       if (st.atk === 'punch') {
         const p = pulse(st.atkT);
         arms[1].rotation.set(-1.55 * p, 0, -0.1 + 0.3 * p);
+        elbows[1].rotation.x = -0.9 * (1 - p) - 0.05;
         torso.rotation.y = -0.4 * p;
       } else torso.rotation.y = 0;
       // looking at / slamming the watch
       if (st.watchPose > 0) {
         const k = st.watchPose;
-        arms[0].rotation.set(lerp(arms[0].rotation.x, -1.45, k), lerp(0, 0.2, k), lerp(0.08, -0.95, k));
+        arms[0].rotation.set(lerp(arms[0].rotation.x, -1.2, k), lerp(0, 0.35, k), lerp(0.1, -0.55, k));
+        elbows[0].rotation.set(lerp(elb, -1.1, k), 0, 0);
         head.rotation.x = 0.35 * k;
-        if (st.slam > 0) arms[1].rotation.set(-1.25 * st.slam, 0, 0.85 * st.slam);
+        if (st.slam > 0) { arms[1].rotation.set(-1.15 * st.slam, 0, 0.75 * st.slam); elbows[1].rotation.x = -0.9 * st.slam; }
       } else head.rotation.x = 0;
       // dial pop
       watch.dial.position.x = 0.07 + st.dialUp * 0.035;
@@ -173,34 +273,40 @@ export function buildCinderskull() {
   const root = new THREE.Group();
   const body = pivot(root);
   // cracks sink below the plates (negative bump), plates are rough basalt
-  const rock = new THREE.MeshStandardMaterial({ map: magma.map, bumpMap: magma.map, bumpScale: -4, emissiveMap: magma.emissiveMap, emissive: 0xff7a1a, emissiveIntensity: 2.2, roughness: 0.92, flatShading: true });
-  const rockDark = new THREE.MeshStandardMaterial({ map: magma.map, bumpMap: magma.map, bumpScale: -4, emissiveMap: magma.emissiveMap, emissive: 0xff5a10, emissiveIntensity: 1.2, roughness: 0.95, flatShading: true, color: 0x9a8070 });
+  const rock = new THREE.MeshStandardMaterial({ map: magma.map, bumpMap: magma.map, bumpScale: -4, emissiveMap: magma.emissiveMap, emissive: 0xff7a1a, emissiveIntensity: 2.2, roughness: 0.92 });
+  const rockDark = new THREE.MeshStandardMaterial({ map: magma.map, bumpMap: magma.map, bumpScale: -4, emissiveMap: magma.emissiveMap, emissive: 0xff5a10, emissiveIntensity: 1.2, roughness: 0.95, color: 0x9a8070 });
   const tipMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.2, 0.3) });
 
+  // Lumpy volcanic rock: blended forms displaced by two octaves of noise
+  const rocky = (f, seed) => bumpy(f, 0.028, 7, seed, 3);
   const hips = pivot(body, 0, 1.0, 0);
-  add(hips, new THREE.DodecahedronGeometry(0.24, 0), rock, 0, 0, 0, 1.2, 0.7, 0.9);
   const legs = [];
   for (const s of [1, -1]) {
     const L = pivot(hips, s * 0.16, -0.05, 0);
-    add(L, new THREE.CylinderGeometry(0.14, 0.11, 0.5, 6), rock, 0, -0.25, 0);
-    add(L, new THREE.DodecahedronGeometry(0.12, 0), rockDark, 0, -0.5, 0.02);
-    add(L, new THREE.CylinderGeometry(0.12, 0.1, 0.4, 6), rock, 0, -0.7, 0);
-    add(L, new THREE.BoxGeometry(0.24, 0.15, 0.38), rockDark, 0, -0.9, 0.07).rotation.x = 0.08;
+    part(L, rocky(union(0.06, cone([0, 0.04, 0], [0, -0.5, 0.01], 0.15, 0.115), sphere([0, -0.5, 0.03], 0.125), cone([0, -0.5, 0.01], [0, -0.85, 0], 0.12, 0.1))),
+      [-0.2, -0.95, -0.2], [0.2, 0.2, 0.2], 0.02, rock);
+    part(L, rocky(union(0.05, rbox([0, -0.9, 0.07], [0.12, 0.07, 0.19], 0.05), sphere([0, -0.86, -0.02], 0.1)), 70 + s),
+      [-0.18, -1.02, -0.18], [0.18, -0.72, 0.32], 0.018, rockDark);
     legs.push(L);
   }
   const torso = pivot(hips, 0, 0, 0);
-  add(torso, new THREE.DodecahedronGeometry(0.23, 0), rock, 0, 0.2, 0, 1.05, 1.0, 0.85);
-  add(torso, new THREE.IcosahedronGeometry(0.36, 0), rock, 0, 0.52, 0, 1.3, 0.95, 0.82);
-  for (const s of [1, -1]) add(torso, new THREE.DodecahedronGeometry(0.15, 0), rockDark, s * 0.42, 0.68, 0);
-  const em = emblem(torso, 0.1, 0, 0.55, 0.29);
+  // chest flattened where the emblem sits, so it is set into the rock rather than buried
+  const cinderTorso = sub(0.06, rocky(union(0.12,
+    ellipsoid([0, 0.0, 0], [0.29, 0.17, 0.22]),
+    ellipsoid([0, 0.22, 0], [0.25, 0.24, 0.2]),
+    ellipsoid([0, 0.52, 0], [0.47, 0.34, 0.3]),
+    mirrorX(sphere([0.42, 0.68, 0], 0.16))), 61), cone([0, 0.55, 0.4], [0, 0.55, 0.6], 0.115));
+  part(torso, cinderTorso, [-0.65, -0.25, -0.4], [0.65, 0.95, 0.4], 0.024, rock);
+  const em = emblem(torso, 0.1, 0, 0.55, surfaceZ(cinderTorso, 0, 0.55) + 0.012);
 
   const arms = [], tips = [];
   for (const s of [1, -1]) {
     const A = pivot(torso, s * 0.47, 0.66, 0);
-    add(A, new THREE.CylinderGeometry(0.105, 0.09, 0.38, 6), rock, 0, -0.2, 0);
+    part(A, rocky(union(0.05, sphere([0, 0, 0], 0.13), cone([0, 0, 0], [0, -0.4, 0], 0.11, 0.09)), 80 + s), [-0.2, -0.5, -0.2], [0.2, 0.17, 0.2], 0.018, rock);
     const E = pivot(A, 0, -0.4, 0);
-    add(E, new THREE.CylinderGeometry(0.095, 0.11, 0.34, 6), rock, 0, -0.16, 0);
-    const hand = add(E, new THREE.DodecahedronGeometry(0.135, 0), rockDark, 0, -0.38, 0.02, 1.0, 1.25, 0.9);
+    part(E, rocky(cone([0, 0.02, 0], [0, -0.32, 0], 0.095, 0.11), 82 + s), [-0.17, -0.4, -0.17], [0.17, 0.1, 0.17], 0.017, rock);
+    const hand = part(E, rocky(union(0.04, ellipsoid([0, -0.38, 0.02], [0.13, 0.16, 0.11]), mirrorX(cone([0.04, -0.46, 0.04], [0.06, -0.53, 0.06], 0.035, 0.025))), 84 + s),
+      [-0.2, -0.62, -0.15], [0.2, -0.18, 0.2], 0.014, rockDark);
     for (let k = 0; k < 3; k++) {
       const t = add(E, new THREE.SphereGeometry(0.03, 6, 4), tipMat, (k - 1) * 0.06, -0.52, 0.05);
       t.castShadow = false; tips.push(t);
@@ -209,11 +315,17 @@ export function buildCinderskull() {
   }
   // ---- flame skull head
   const head = pivot(torso, 0, 0.98, 0);
-  const coreMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.2, 0.6, 0.15) });
-  const core = add(head, new THREE.SphereGeometry(0.17, 14, 12), coreMat, 0, 0.02, 0, 1, 1.18, 1.05);
+  // white-hot skull: lit so the sockets, cheekbones and jaw read, but self-glowing
+  const coreMat = new THREE.MeshStandardMaterial({ color: 0x8a4a22, emissive: new THREE.Color(1.2, 0.5, 0.12), emissiveIntensity: 1, roughness: 0.55 });
+  let skull = union(0.04,
+    ellipsoid([0, 0.04, -0.01], [0.155, 0.19, 0.175]),
+    mirrorX(sphere([0.085, -0.03, 0.115], 0.05)),
+    cone([0, -0.06, 0.06], [0, -0.17, 0.085], 0.095, 0.06));
+  skull = sub(0.02, skull, mirrorX(sphere([0.068, 0.035, 0.165], 0.052)));
+  skull = sub(0.015, skull, cone([0, -0.02, 0.19], [0, -0.06, 0.2], 0.012, 0.025));
+  skull = sub(0.01, skull, ellipsoid([0, -0.13, 0.15], [0.06, 0.012, 0.05]));
+  const core = part(head, skull, [-0.2, -0.24, -0.22], [0.2, 0.26, 0.24], 0.009, coreMat);
   core.castShadow = false;
-  const jaw = add(head, new THREE.SphereGeometry(0.11, 10, 8), coreMat, 0, -0.12, 0.05, 1.1, 0.7, 1);
-  jaw.castShadow = false;
   const flameMats = [new THREE.Color(1.6, 0.5, 0.06), new THREE.Color(1.8, 1.0, 0.2), new THREE.Color(1.2, 0.25, 0.03)].map((c) =>
     new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }));
   const flames = [];
@@ -227,10 +339,10 @@ export function buildCinderskull() {
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0x120400 });
   const eyes = [];
   for (const s of [1, -1]) {
-    const e = add(head, new THREE.SphereGeometry(0.055, 8, 6), eyeMat, s * 0.072, 0.04, 0.17, 1.3, 0.45, 0.5);
+    const e = add(head, new THREE.SphereGeometry(0.04, 10, 8), eyeMat, s * 0.066, 0.03, 0.14, 1.2, 0.6, 0.5);
     e.rotation.z = s * 0.35; e.castShadow = false; eyes.push(e);
   }
-  const mouth = add(head, new THREE.BoxGeometry(0.11, 0.022, 0.02), eyeMat, 0, -0.1, 0.16);
+  const mouth = add(head, new THREE.BoxGeometry(0.1, 0.02, 0.02), eyeMat, 0, -0.13, 0.14);
   mouth.castShadow = false;
 
   const r = { phase: 0, throwHand: 0 };
@@ -272,8 +384,8 @@ export function buildCinderskull() {
         f.rotation.x = -0.15 - clamp(st.speed / 20, 0, 0.6);
       }
       const bright = (0.85 + flare * 0.6) * (1 - soak * 0.65);
-      coreMat.color.setRGB(1.3 * bright, (0.5 + flare * 0.3) * bright, 0.12 * bright);
-      core.scale.set(1, 1.18 + Math.sin(st.t * 20) * 0.03, 1.05);
+      coreMat.emissive.setRGB(0.95 * bright, (0.34 + flare * 0.25) * bright, 0.07 * bright);
+      core.scale.set(1, 1 + Math.sin(st.t * 20) * 0.02, 1);
       mouth.scale.y = 0.6 + Math.abs(Math.sin(st.t * 9)) * 1.4 * (0.4 + flare);
       for (const e of eyes) e.scale.y = 0.42 - flare * 0.1;
       // body embers
@@ -288,57 +400,91 @@ export function buildCinderskull() {
 
 // ================================================================= QUADBRUTE
 export function buildQuadbrute() {
+  RES = 1.3;
   const root = new THREE.Group();
   const body = pivot(root);
-  const skin = phys(0xa3342a, 'skin', 3, { roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.35, normalScale: new THREE.Vector2(0.6, 0.6) });
-  const skinDark = phys(0x7e241d, 'skin', 3, { roughness: 0.55, clearcoat: 0.2, clearcoatRoughness: 0.5, normalScale: new THREE.Vector2(0.6, 0.6) });
-  const pants = fabric(0x1b1c21, 'denim', 4);
-  const panel = fabric(0x9a9ca3, 'knit', 4, { sheen: 0.5 });
-  const beltMat = std(0x2b2d31, { metalness: 0.4, roughness: 0.5 });
+  const skin = phys(0xa3342a, 'skin', 5, { roughness: 0.5, clearcoat: 0.35, clearcoatRoughness: 0.35, sheen: 0.2, sheenColor: new THREE.Color(0xff7060), normalScale: new THREE.Vector2(0.6, 0.6) });
+  const skinDark = phys(0x7e241d, 'skin', 5, { roughness: 0.55, clearcoat: 0.2, clearcoatRoughness: 0.5, normalScale: new THREE.Vector2(0.6, 0.6) });
+  const pants = fabric(0x18191d, 'denim', 5, { sheen: 0.25, sheenColor: new THREE.Color(0x3a3c44) });
+  const panel = fabric(0x9a9ca3, 'knit', 6, { sheen: 0.5 });
+  const beltMat = phys(0x2b2d31, 'metal', 3, { metalness: 0.6, roughness: 0.45, clearcoat: 0.3 });
+  const bootMat = phys(0x26272b, 'carapace', 3, { roughness: 0.6, normalScale: new THREE.Vector2(0.4, 0.4) });
   const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.9, 0.3) });
 
   const hips = pivot(body, 0, 1.55, 0);
   const legs = [];
   for (const s of [1, -1]) {
     const L = pivot(hips, s * 0.36, 0, 0);
-    add(L, cap(0.27, 0.6, 10), pants, 0, -0.5, 0);
-    add(L, cap(0.24, 0.45, 10), pants, 0, -1.05, 0.02);
-    add(L, new THREE.BoxGeometry(0.06, 1.1, 0.22), panel, s * 0.25, -0.75, 0);
-    add(L, new THREE.BoxGeometry(0.42, 0.24, 0.66), std(0x26272b), 0, -1.45, 0.1);
+    // thigh -> knee -> calf as one blended trouser leg with folds
+    const leg = union(0.12,
+      cone([0, 0.05, 0], [0, -0.72, 0.02], 0.3, 0.24),
+      cone([0, -0.72, 0.02], [0, -1.3, 0.0], 0.24, 0.2),
+      ellipsoid([0, -0.95, -0.08], [0.22, 0.25, 0.2]));
+    part(L, bumpy(leg, 0.012, 7, 31 + s), [-0.36, -1.4, -0.36], [0.36, 0.2, 0.36], 0.026, pants);
+    // lighter side panel running down the outside of the leg
+    part(L, rbox([s * 0.255, -0.68, 0.01], [0.03, 0.6, 0.12], 0.025), [s * 0.2 - 0.1, -1.35, -0.16], [s * 0.3 + 0.1, 0, 0.18], 0.018, panel, { uv: 'box', uvScale: 3 });
+    // heavy boot
+    part(L, union(0.06, rbox([0, -1.42, 0.08], [0.2, 0.12, 0.33], 0.09), ellipsoid([0, -1.36, 0.28], [0.2, 0.12, 0.16]), cone([0, -1.25, -0.02], [0, -1.33, -0.02], 0.22)),
+      [-0.26, -1.56, -0.3], [0.26, -1.15, 0.48], 0.022, bootMat, { uv: 'box', uvScale: 3 });
     legs.push(L);
   }
-  add(hips, new THREE.BoxGeometry(1.0, 0.46, 0.62), pants, 0, 0.05, 0);
-  add(hips, new THREE.BoxGeometry(1.06, 0.16, 0.68), beltMat, 0, 0.3, 0);
+  // pelvis / trunks and belt with the emblem buckle
+  part(hips, union(0.12, rbox([0, 0.02, 0], [0.5, 0.24, 0.31], 0.16)), [-0.58, -0.28, -0.38], [0.58, 0.32, 0.38], 0.026, pants);
+  part(hips, rbox([0, 0.3, 0], [0.53, 0.08, 0.34], 0.06), [-0.6, 0.18, -0.4], [0.6, 0.42, 0.4], 0.02, beltMat, { uv: 'box', uvScale: 3 });
   const em = emblem(hips, 0.17, 0, 0.3, 0.345);
   const torso = pivot(hips, 0, 0.3, 0);
-  // wedge torso
-  add(torso, new THREE.CylinderGeometry(1.02, 0.55, 1.35, 4, 1).rotateY(Math.PI / 4), skin, 0, 0.78, 0, 1, 1, 0.6);
-  for (const s of [1, -1]) {
-    add(torso, new THREE.SphereGeometry(0.34, 12, 10), skin, s * 0.32, 1.05, 0.24, 1, 0.75, 0.55);     // pecs
-    add(torso, new THREE.SphereGeometry(0.38, 12, 10), skin, s * 0.38, 1.45, -0.08, 1.1, 0.8, 0.9);    // traps
-  }
-  for (let k = 0; k < 3; k++) for (const s of [1, -1]) add(torso, new THREE.SphereGeometry(0.11, 8, 6), skinDark, s * 0.12, 0.72 - k * 0.2, 0.3 - k * 0.02, 1, 0.8, 0.5);
+  // massive V-taper torso: obliques, ribcage, pecs, traps, delts, lats, abs, all blended
+  const chest = union(0.18,
+    ellipsoid([0, 0.42, 0], [0.52, 0.48, 0.34]),
+    ellipsoid([0, 1.05, -0.02], [0.86, 0.48, 0.42]),
+    mirrorX(ellipsoid([0.31, 1.06, 0.2], [0.33, 0.23, 0.2])),
+    mirrorX(cone([0.12, 1.55, -0.1], [0.72, 1.38, -0.08], 0.22, 0.2)),
+    mirrorX(sphere([0.94, 1.3, 0], 0.27)),
+    mirrorX(sphere([0.78, 0.82, 0], 0.23)),
+    mirrorX(ellipsoid([0.55, 0.75, -0.12], [0.22, 0.35, 0.22])));
+  let abs = chest;
+  for (let k = 0; k < 3; k++) abs = union(0.05, abs, mirrorX(ellipsoid([0.1, 0.72 - k * 0.19, 0.33 - k * 0.025], [0.09, 0.075, 0.06])));
+  abs = sub(0.03, abs, cone([0, 0.35, 0.42], [0, 1.0, 0.47], 0.018));
+  part(torso, bumpy(abs, 0.006, 9, 41), [-1.25, -0.05, -0.55], [1.25, 1.85, 0.62], 0.028, skin);
+  // head: square jaw, heavy brow, flat nose, four eyes under the brow
   const head = pivot(torso, 0, 1.6, 0.1);
-  add(head, new THREE.SphereGeometry(0.25, 14, 12), skin, 0, 0.06, 0, 1, 1.05, 1);
-  add(head, new THREE.BoxGeometry(0.46, 0.1, 0.2), skinDark, 0, 0.17, 0.15);
-  add(head, new THREE.BoxGeometry(0.42, 0.18, 0.26), skin, 0, -0.1, 0.1);
-  for (const [x, y] of [[-0.085, 0.1], [0.085, 0.1], [-0.08, 0.02], [0.08, 0.02]]) {
-    const e = add(head, new THREE.SphereGeometry(0.034, 8, 6), eyeMat, x, y, 0.22, 1.3, 0.8, 0.6);
+  let hf = union(0.08,
+    ellipsoid([0, 0.08, -0.02], [0.23, 0.25, 0.24]),
+    rbox([0, -0.1, 0.07], [0.21, 0.12, 0.15], 0.09),
+    cone([-0.2, 0.17, 0.17], [0.2, 0.17, 0.17], 0.055),
+    cone([0, 0.08, 0.2], [0, 0.0, 0.25], 0.04, 0.055),
+    cone([0, -0.25, -0.05], [0, -0.08, 0.0], 0.24, 0.2));
+  hf = sub(0.025, hf, mirrorX(sphere([0.085, 0.1, 0.235], 0.04)));
+  hf = sub(0.025, hf, mirrorX(sphere([0.08, 0.025, 0.235], 0.035)));
+  hf = sub(0.01, hf, ellipsoid([0, -0.1, 0.235], [0.1, 0.008, 0.04]));
+  part(head, bumpy(hf, 0.004, 20, 43), [-0.32, -0.34, -0.3], [0.32, 0.36, 0.34], 0.014, skin);
+  for (const [x, y] of [[-0.085, 0.1], [0.085, 0.1], [-0.08, 0.025], [0.08, 0.025]]) {
+    const e = add(head, new THREE.SphereGeometry(0.032, 10, 8), eyeMat, x, y, 0.215, 1.3, 0.8, 0.6);
     e.castShadow = false;
   }
-  add(head, new THREE.BoxGeometry(0.2, 0.02, 0.02), std(0x2a0a08), 0, -0.1, 0.235);
 
-  // four arms: [upperL, upperR, lowerL, lowerR]
+  // four arms: [upperL, upperR, lowerL, lowerR]; each limb sculpted once at unit scale
+  const upperG = sculpt(bumpy(union(0.1, cone([0, 0.05, 0], [0, -0.72, 0], 0.25, 0.21), ellipsoid([0, -0.33, 0.07], [0.21, 0.27, 0.2]), ellipsoid([0, -0.3, -0.08], [0.2, 0.28, 0.18])), 0.006, 9, 51),
+    [-0.32, -0.85, -0.32], [0.32, 0.32, 0.32], 0.026 * RES);
+  const foreG = sculpt(bumpy(union(0.1, cone([0, 0.02, 0], [0, -0.58, 0], 0.24, 0.17), ellipsoid([0, -0.16, 0.03], [0.22, 0.24, 0.21])), 0.006, 9, 52),
+    [-0.3, -0.7, -0.3], [0.3, 0.28, 0.3], 0.024 * RES);
+  let fist = union(0.05, rbox([0, 0, 0], [0.18, 0.17, 0.2], 0.12));
+  for (let f = 0; f < 4; f++) fist = union(0.03, fist, cone([-0.15, -0.12, 0.17 - f * 0.105], [0.15, -0.12, 0.17 - f * 0.105], 0.065), sphere([0.17, -0.06, 0.17 - f * 0.105], 0.07));
+  fist = union(0.04, fist, cone([0.0, 0.08, 0.18], [0.14, -0.02, 0.24], 0.07, 0.06));
+  const fistG = sculpt(fist, [-0.3, -0.3, -0.3], [0.3, 0.3, 0.38], 0.02 * RES, { uv: 'box', uvScale: 3 });
   const arms = [];
   const mkArm = (s, y, x, scale) => {
     const A = pivot(torso, s * x, y, 0);
-    add(A, cap(0.23 * scale, 0.5 * scale, 10), skin, 0, -0.38 * scale, 0);
+    const up = new THREE.Mesh(upperG, skin); up.scale.setScalar(scale); up.castShadow = up.receiveShadow = true; A.add(up);
     const E = pivot(A, 0, -0.78 * scale, 0);
-    add(E, cap(0.21 * scale, 0.45 * scale, 10), skin, 0, -0.32 * scale, 0);
-    const F = add(E, new THREE.SphereGeometry(0.26 * scale, 12, 10), skinDark, 0, -0.75 * scale, 0.03, 1, 1.05, 1.1);
+    const fo = new THREE.Mesh(foreG, skin); fo.scale.setScalar(scale); fo.castShadow = fo.receiveShadow = true; E.add(fo);
+    const F = new THREE.Mesh(fistG, skinDark);
+    F.position.set(0, -0.75 * scale, 0.03); F.scale.set(scale * s, scale, scale); F.castShadow = F.receiveShadow = true;
+    E.add(F);
     return { A, E, F, s, rest: s * 0.32 };
   };
   arms.push(mkArm(1, 1.32, 0.98, 1), mkArm(-1, 1.32, 0.98, 1), mkArm(1, 0.82, 0.8, 0.84), mkArm(-1, 0.82, 0.8, 0.84));
+  RES = 1;
 
   const r = { phase: 0, lastStep: 0 };
   return {
@@ -402,14 +548,14 @@ export function buildVelocirazor() {
   const glowBlue = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 1.0, 2.8) });
 
   const hips = pivot(body, 0, 0.92, 0);
-  add(hips, new THREE.SphereGeometry(0.19, 12, 10), black, 0, 0, 0, 1, 0.85, 1.15);
+  part(hips, union(0.06, ellipsoid([0, 0, 0], [0.19, 0.16, 0.22]), cone([0, 0.01, -0.1], [0, 0.02, -0.25], 0.12, 0.1)), [-0.24, -0.2, -0.32], [0.24, 0.2, 0.26], 0.012, black);
   // tail: chain of segments straight out the back
   const tail = [];
   let tp = hips;
   for (let k = 0; k < 5; k++) {
     const seg = pivot(tp, 0, k === 0 ? 0.02 : 0, k === 0 ? -0.18 : -0.26);
     const rr = 0.11 * (1 - k * 0.17);
-    add(seg, new THREE.CylinderGeometry(rr * 0.8, rr, 0.28, 8).rotateX(Math.PI / 2), k % 2 ? black : blue, 0, 0, -0.13);
+    part(seg, cone([0, 0, 0.02], [0, 0, -0.28], rr, rr * 0.8), [-rr - 0.02, -rr - 0.02, -0.32], [rr + 0.02, rr + 0.02, 0.06], Math.max(0.008, rr * 0.12), k % 2 ? black : blue);
     tail.push(seg); tp = seg;
   }
   add(tp, new THREE.ConeGeometry(0.035, 0.2, 6).rotateX(-Math.PI / 2), blue, 0, 0, -0.32);
@@ -417,9 +563,10 @@ export function buildVelocirazor() {
   const legs = [];
   for (const s of [1, -1]) {
     const L = pivot(hips, s * 0.15, -0.02, 0);
-    add(L, cap(0.09, 0.26), blue, 0, -0.18, 0.05).rotation.x = -0.35;
+    // powerful raptor thigh: a drumstick of muscle tapering to the knee
+    part(L, union(0.06, ellipsoid([0, -0.1, 0.02], [0.12, 0.17, 0.14]), cone([0, -0.05, 0.03], [0, -0.36, 0.11], 0.1, 0.06)), [-0.16, -0.42, -0.14], [0.16, 0.1, 0.2], 0.011, blue);
     const K = pivot(L, 0, -0.38, 0.12);
-    add(K, cap(0.065, 0.28), black, 0, -0.18, -0.06).rotation.x = 0.35;
+    part(K, union(0.03, sphere([0, 0, 0], 0.065), cone([0, 0, 0], [0, -0.38, -0.12], 0.06, 0.045)), [-0.1, -0.45, -0.18], [0.1, 0.08, 0.08], 0.009, black);
     const ball = new THREE.Group(); ball.position.set(0, -0.4, -0.1); K.add(ball);
     add(ball, new THREE.SphereGeometry(0.13, 14, 12), black);
     const band = add(ball, new THREE.TorusGeometry(0.132, 0.018, 6, 20), glowBlue);
@@ -429,20 +576,31 @@ export function buildVelocirazor() {
   // torso leaning forward
   const torso = pivot(hips, 0, 0.05, 0);
   torso.rotation.x = 0.55;
-  add(torso, cap(0.2, 0.36, 10), blue, 0, 0.32, 0, 1, 1, 0.85);
-  // backward-pointing chevron stripes across the chest
+  // sleek torso with a keeled chest and shoulder blades
+  const veloTorso = union(0.08, cone([0, 0.08, 0], [0, 0.56, 0.01], 0.17, 0.19), ellipsoid([0, 0.4, 0.06], [0.2, 0.2, 0.15]), mirrorX(ellipsoid([0.1, 0.45, -0.1], [0.1, 0.14, 0.07])), cone([0, 0.5, 0], [0, 0.66, 0.02], 0.1, 0.08));
+  part(torso, veloTorso, [-0.26, -0.12, -0.24], [0.26, 0.75, 0.25], 0.011, blue);
+  // backward-pointing chevron stripes across the chest, seated on the sculpted surface
   for (let k = 0; k < 3; k++) for (const s of [1, -1]) {
-    const sb = add(torso, new THREE.BoxGeometry(0.2, 0.035, 0.02), stripe, s * 0.1, 0.18 + k * 0.1, 0.175 - k * 0.006);
+    const y = 0.18 + k * 0.1;
+    const sb = add(torso, new THREE.BoxGeometry(0.2, 0.035, 0.02), stripe, s * 0.1, y, surfaceZ(veloTorso, s * 0.1, y) + 0.004);
     sb.rotation.z = s * 0.55; sb.rotation.y = s * 0.45;
   }
-  const em = emblem(torso, 0.075, 0, 0.5, 0.175);
+  const em = emblem(torso, 0.075, 0, 0.5, surfaceZ(veloTorso, 0, 0.5) + 0.012);
   const neck = pivot(torso, 0, 0.62, 0.02);
   const head = pivot(neck, 0, 0.1, 0);
   head.rotation.x = -0.45;
-  add(head, new THREE.SphereGeometry(0.16, 14, 12), blue, 0, 0.04, 0.1, 1, 0.92, 1.75);
-  add(head, new THREE.BoxGeometry(0.04, 0.12, 0.34), black, 0, 0.16, -0.02);
+  // raptor skull: domed cranium, long snout, cheek muscles, brow ridges, crest
+  let rh = union(0.05,
+    ellipsoid([0, 0.05, 0.0], [0.13, 0.13, 0.15]),
+    cone([0, 0.05, 0.05], [0, 0.0, 0.36], 0.11, 0.055),
+    mirrorX(ellipsoid([0.08, -0.01, 0.06], [0.06, 0.07, 0.09])),
+    mirrorX(cone([0.06, 0.12, 0.12], [0.075, 0.1, 0.26], 0.022, 0.012)));
+  rh = sub(0.012, rh, mirrorX(ellipsoid([0.07, -0.02, 0.24], [0.05, 0.008, 0.14])));
+  rh = sub(0.008, rh, mirrorX(sphere([0.025, 0.03, 0.4], 0.012)));
+  part(head, rh, [-0.2, -0.16, -0.2], [0.2, 0.22, 0.45], 0.008, blue);
+  part(head, union(0.03, cone([0, 0.17, 0.12], [0, 0.19, -0.12], 0.025, 0.018), cone([0, 0.19, -0.12], [0, 0.12, -0.2], 0.018, 0.01)), [-0.06, 0.06, -0.25], [0.06, 0.24, 0.17], 0.007, black);
   for (const s of [1, -1]) {
-    const e = add(head, new THREE.SphereGeometry(0.03, 8, 6), eyeMat, s * 0.075, 0.06, 0.28, 1.4, 0.6, 1);
+    const e = add(head, new THREE.SphereGeometry(0.026, 10, 8), eyeMat, s * 0.072, 0.075, 0.2, 1.4, 0.6, 1);
     e.castShadow = false;
   }
   const visor = pivot(head, 0, 0.12, 0.08);
@@ -451,7 +609,9 @@ export function buildVelocirazor() {
   const arms = [];
   for (const s of [1, -1]) {
     const A = pivot(torso, s * 0.21, 0.5, 0.02);
-    add(A, cap(0.055, 0.22), black, 0, -0.15, 0);
+    // wiry forearm with a bent elbow and a small grasping hand
+    part(A, union(0.03, sphere([0, 0, 0], 0.06), cone([0, 0, 0], [0, -0.16, -0.03], 0.055, 0.042), cone([0, -0.16, -0.03], [0, -0.29, 0.02], 0.042, 0.03), ellipsoid([0, -0.31, 0.03], [0.035, 0.03, 0.04])),
+      [-0.09, -0.37, -0.1], [0.09, 0.08, 0.09], 0.008, black);
     const F = pivot(A, 0, -0.3, 0);
     for (let k = -1; k <= 1; k++) {
       const c = add(F, new THREE.ConeGeometry(0.018, 0.1, 4), stripe, k * 0.03, -0.04, 0.03);
@@ -516,6 +676,19 @@ export function buildShardjaw() {
   const eyeMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.6, 3, 1.8) });
   const crackMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.6, 2.4), transparent: true, opacity: 0 });
   const oct = (r) => new THREE.OctahedronGeometry(r, 0);
+  // Real crystal habit: hexagonal prism with a six-faced pyramidal termination (base at y=0).
+  const quartz = (r, h, tip = r * 1.6) => {
+    const a = new THREE.CylinderGeometry(r, r * 1.04, h, 6, 1, true).translate(0, h / 2, 0);
+    const b = new THREE.ConeGeometry(r, tip, 6).translate(0, h + tip / 2, 0);
+    for (const g of [a, b]) g.deleteAttribute('uv');
+    return mergeGeometries([a.toNonIndexed(), b.toNonIndexed()]);
+  };
+  const cluster = (parent, x, y, z, scale, tilt) => {
+    for (let k = 0; k < 4; k++) {
+      const q = add(parent, quartz(0.05 * scale * (1 - k * 0.15), 0.18 * scale * (1 - k * 0.2)), crystal, x, y, z);
+      q.rotation.set(tilt[0] + (k - 1.5) * 0.35, k * 1.7, tilt[2] + (k % 2 ? 0.3 : -0.3));
+    }
+  };
 
   const hips = pivot(body, 0, 1.12, 0);
   add(hips, oct(0.26), crystal, 0, 0, 0, 1.25, 0.6, 0.85);
@@ -523,23 +696,24 @@ export function buildShardjaw() {
   const legs = [];
   for (const s of [1, -1]) {
     const L = pivot(hips, s * 0.17, -0.06, 0);
-    add(L, new THREE.CylinderGeometry(0.14, 0.11, 0.55, 5), crystal, 0, -0.27, 0);
+    add(L, new THREE.CylinderGeometry(0.14, 0.11, 0.55, 6), crystal, 0, -0.27, 0);
     add(L, oct(0.12), crystalDeep, 0, -0.56, 0.02);
-    add(L, new THREE.CylinderGeometry(0.12, 0.09, 0.45, 5), crystal, 0, -0.8, 0);
+    add(L, new THREE.CylinderGeometry(0.12, 0.09, 0.45, 6), crystal, 0, -0.8, 0);
     add(L, oct(0.16), crystalDeep, 0, -1.03, 0.08, 0.9, 0.5, 1.4);
     legs.push(L);
   }
   const torso = pivot(hips, 0, 0.05, 0);
   add(torso, new THREE.CylinderGeometry(0.44, 0.26, 0.85, 6), crystal, 0, 0.48, 0, 1, 1, 0.75);
-  // close-fitting suit across the chest: black with white side sections and green accents
-  add(torso, new THREE.CylinderGeometry(0.43, 0.29, 0.6, 6), suit, 0, 0.42, 0, 1.02, 1, 0.78);
+  // close-fitting suit over the crystal chest: black with sculpted white side sections and green accents
+  const shardSuit = bumpy(union(0.08, ellipsoid([0, 0.5, 0], [0.42, 0.26, 0.28]), ellipsoid([0, 0.27, 0], [0.3, 0.2, 0.23])), 0.004, 14, 91);
+  part(torso, shardSuit, [-0.5, 0.02, -0.36], [0.5, 0.82, 0.36], 0.014, suit);
   for (const s of [1, -1]) {
-    add(torso, new THREE.BoxGeometry(0.06, 0.5, 0.36), white, s * 0.36, 0.43, 0).rotation.z = s * 0.2;
-    const a = add(torso, new THREE.BoxGeometry(0.02, 0.48, 0.02), accent, s * 0.2, 0.42, 0.3);
+    part(torso, rbox([s * 0.37, 0.44, 0], [0.035, 0.24, 0.17], 0.03, [0, 0, s * 0.2]), [s * 0.37 - 0.15, 0.15, -0.22], [s * 0.37 + 0.15, 0.73, 0.22], 0.012, white, { uv: 'box' });
+    const a = add(torso, new THREE.BoxGeometry(0.02, 0.4, 0.02), accent, s * 0.2, 0.46, surfaceZ(shardSuit, s * 0.2, 0.46));
     a.castShadow = false;
   }
-  const em = emblem(torso, 0.1, 0, 0.56, 0.325);
-  for (const s of [1, -1]) add(torso, oct(0.2), crystal, s * 0.5, 0.86, 0, 1.2, 0.8, 1);
+  const em = emblem(torso, 0.1, 0, 0.56, surfaceZ(shardSuit, 0, 0.56) + 0.012);
+  for (const s of [1, -1]) { add(torso, oct(0.17), crystal, s * 0.5, 0.84, 0, 1.2, 0.8, 1); cluster(torso, s * 0.52, 0.9, -0.02, 1.2, [-0.3, 0, -s * 0.9]); }
   // head: angular, strong jaw
   const head = pivot(torso, 0, 1.0, 0);
   add(head, oct(0.2), crystal, 0, 0.12, 0, 0.85, 1.35, 0.85);
@@ -554,7 +728,7 @@ export function buildShardjaw() {
   const crestDefs = [[0, 0.32, -0.08, 0.1, 0.55, -0.5, 0], [0.08, 0.22, -0.12, 0.08, 0.42, -0.7, 0.3], [-0.08, 0.22, -0.12, 0.08, 0.42, -0.7, -0.3],
     [0.32, -0.12, -0.15, 0.09, 0.5, -0.6, 0.6], [-0.32, -0.12, -0.15, 0.09, 0.5, -0.6, -0.6], [0, 0.0, -0.2, 0.12, 0.7, -0.9, 0]];
   for (const [x, y, z, r, h, rx, rz] of crestDefs) {
-    const c = add(head, new THREE.ConeGeometry(r, h, 4).translate(0, h / 2, 0), crystal, x, y, z);
+    const c = add(head, quartz(r * 0.7, h * 0.7, h * 0.3), crystal, x, y, z);
     c.rotation.set(rx, 0, rz);
     crest.push(c);
   }
@@ -565,6 +739,7 @@ export function buildShardjaw() {
     const E = pivot(A, 0, -0.46, 0);
     add(E, new THREE.CylinderGeometry(0.1, 0.12, 0.38, 5), crystal, 0, -0.18, 0);
     add(E, oct(0.13), crystalDeep, 0, -0.45, 0.02, 0.9, 1.2, 0.8);
+    cluster(E, s * 0.08, -0.15, -0.04, 0.6, [0.4, 0, s * 1.2]);
     arms.push({ A, E, s });
   }
   // growable weapons on the right forearm: blade & hammer

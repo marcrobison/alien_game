@@ -9,11 +9,18 @@ function env(g, t, vol, attack, dur) {
 }
 
 export const Sfx = {
+  // ?mute in the URL (or setMuted(true)) silences everything, e.g. for automated tests.
+  muted: new URLSearchParams(location.search).has('mute'),
+  setMuted(m) {
+    this.muted = !!m;
+    if (master) master.gain.value = this.muted ? 0 : 0.5;
+  },
+
   init() {
     if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     master = ctx.createGain();
-    master.gain.value = 0.5;
+    master.gain.value = this.muted ? 0 : 0.5;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = -14; comp.ratio.value = 6;
     master.connect(comp); comp.connect(ctx.destination);
