@@ -2,7 +2,8 @@ import { FORM_ORDER } from './watch.js';
 
 const $ = (id) => document.getElementById(id);
 
-const SIL = {
+// Alien silhouettes, shared by the dial selector and the watch's hologram
+export const SIL = {
   cinder: `<svg viewBox="0 0 100 124"><path d="M50 2 C44 12 37 16 39 26 C35 22 35 16 37 12 C30 20 31 34 40 40 L60 40 C69 34 70 20 63 12 C65 16 65 22 61 26 C63 16 56 12 50 2Z"/><path d="M33 44 L67 44 L78 50 L86 80 L77 82 L70 60 L67 86 L72 120 L59 120 L52 90 L48 90 L41 120 L28 120 L33 86 L30 60 L23 82 L14 80 L22 50 Z"/></svg>`,
   quad: `<svg viewBox="0 0 100 124"><circle cx="50" cy="12" r="7"/><path d="M26 20 L74 20 L64 64 L36 64 Z"/><path d="M27 20 L11 24 L3 58 L12 60 L19 33 L30 30Z M73 20 L89 24 L97 58 L88 60 L81 33 L70 30Z"/><path d="M31 38 L19 44 L15 72 L23 74 L27 50 L34 46Z M69 38 L81 44 L85 72 L77 74 L73 50 L66 46Z"/><path d="M35 64 L65 64 L68 120 L55 120 L50 86 L45 120 L32 120 Z"/></svg>`,
   velo: `<svg viewBox="0 0 100 124"><path d="M66 32 C76 28 92 32 96 40 C90 45 78 45 68 44 Z"/><path d="M70 40 L60 66 L46 74 L40 68 L54 54 L64 36Z"/><path d="M46 70 L2 62 L4 57 L44 63Z"/><path d="M50 72 L60 90 L54 106 L49 104 L53 90 L44 77Z M54 70 L72 84 L70 100 L65 99 L66 87 L50 76Z"/><circle cx="52" cy="111" r="7"/><circle cx="68" cy="106" r="7"/><path d="M62 50 L78 60 L76 64 L60 56Z"/></svg>`,
@@ -19,6 +20,7 @@ export const Hud = {
       toast: $('toast'), banner: $('banner'), bMain: $('bannerMain'), bSub: $('bannerSub'),
       wave: $('waveText'), enemies: $('enemyText'), score: $('scoreText'),
       vig: $('vignette'), flash: $('flash'),
+      ult: $('ult'), ultFill: $('ultFill'), ultName: $('ultName'), ultPct: $('ultPct'),
     };
     this.sils = FORM_ORDER.map((k) => {
       const d = document.createElement('div');
@@ -64,6 +66,18 @@ export const Hud = {
     this.el.timer.style.strokeDasharray = `${(frac * 100).toFixed(1)} 100`;
     if (label !== this._wl) { this.el.wlabel.textContent = label; this._wl = label; }
     this.el.watch.classList.toggle('up', up);
+  },
+  // ultimate meter: fills toward R; glows and pulses when full (and only usable as an alien)
+  setUlt(frac, name, alien) {
+    const pct = Math.floor(frac * 100);
+    const key = `${pct}|${name}|${alien}`;
+    if (key === this._ult) return;
+    this._ult = key;
+    this.el.ultFill.style.width = `${frac * 100}%`;
+    this.el.ultName.textContent = name;
+    this.el.ultPct.textContent = frac >= 1 ? (alien ? 'READY' : 'TRANSFORM') : `${pct}%`;
+    this.el.ult.classList.toggle('ready', frac >= 1);
+    this.el.ult.classList.toggle('kid', !alien);
   },
   showSelector(on) { this.el.sel.classList.toggle('hidden', !on); },
   setSel(i) {

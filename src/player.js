@@ -58,16 +58,16 @@ export class Crystals {
   }
   cage(e) {
     const pieces = [];
-    const n = e.type === 'boss' ? 8 : 6, rr = e.radius + 0.6;
+    const n = e.boss ? 8 : 6, rr = e.radius + 0.6;
     for (let k = 0; k < n; k++) {
       const a = (k / n) * Math.PI * 2;
       const x = e.pos.x + Math.cos(a) * rr, z = e.pos.z + Math.sin(a) * rr;
-      const p = this.pillar(x, z, { w: 0.5, h: e.height + 1.2, life: e.type === 'boss' ? 2.5 : 7, hp: 999, solid: false, tilt: { x: Math.sin(a) * 0.3, z: -Math.cos(a) * 0.3 }, delay: k * 0.03 });
+      const p = this.pillar(x, z, { w: 0.5, h: e.height + 1.2, life: e.boss ? 2.5 : 7, hp: 999, solid: false, tilt: { x: Math.sin(a) * 0.3, z: -Math.cos(a) * 0.3 }, delay: k * 0.03 });
       p.mesh.position.y = e.pos.y;
       p.baseY = e.pos.y;
       pieces.push(p);
     }
-    const cage = { pieces, enemy: e, life: e.type === 'boss' ? 2.5 : 7 };
+    const cage = { pieces, enemy: e, life: e.boss ? 2.5 : 7 };
     e.caged = cage;
     pieces.forEach((p) => (p.cage = cage));
     G.audio.play('crystal');
@@ -88,6 +88,7 @@ export class Crystals {
     return null;
   }
   damage(c, amt) {
+    if (c.absorb) { c.absorb(amt); return; } // Prism Cathedral spires drink hits instead of cracking
     c.hp -= amt;
     G.fx.emit('add', new V3(c.x, rand(0.5, c.h), c.z), { count: 6, color: 0x7dffb0, spread: 4, life: [0.2, 0.4], size: [0.08, 0.16], intensity: 2 });
     if (c.hp <= 0) this.shatter(c);
@@ -175,7 +176,8 @@ export class Player {
   }
 
   // ------------------------------------------------------------------ transform / revert
-  transform(key) {
+  // cinematic: the transformation cutscene shows the form's name itself, so skip the banner
+  transform(key, { cinematic = false } = {}) {
     const old = this.models[this.form];
     if (this.form === 'boy') this.boyHp = this.hp;
     old.root.visible = false;
@@ -188,7 +190,9 @@ export class Player {
     this.invuln = 1.0;
     this.speed = Math.min(this.speed, FORMS[key].speed);
     const c = this.center();
-    G.fx.burst(c, 0x39ff7a, 0.3, this.height * 1.3, 0.75, 0.9, () => this.center());
+    // the cutscene camera is close, so its burst is smaller and quicker to keep the reveal readable
+    if (cinematic) G.fx.burst(c, 0x39ff7a, 0.3, this.height * 0.7, 0.4, 0.6, () => this.center());
+    else G.fx.burst(c, 0x39ff7a, 0.3, this.height * 1.3, 0.75, 0.9, () => this.center());
     G.fx.emit('add', c, { count: 70, color: 0x39ff7a, spread: 9, life: [0.4, 0.9], size: [0.1, 0.25], intensity: 2.5, drag: 2 });
     G.fx.ring(new V3(this.pos.x, 0.2, this.pos.z), 0x39ff7a, 0.5, 9, 0.6);
     G.fx.light(c, 0x39ff7a, 60, 25, 0.6);
@@ -197,7 +201,7 @@ export class Player {
     G.audio.play('transform');
     G.hud.setForm(FORMS[key].name, FORMS[key].color);
     G.hud.setAbilities(ABILITIES[key]);
-    G.hud.banner(FORMS[key].name.toUpperCase(), '', 1.4, FORMS[key].color);
+    if (!cinematic) G.hud.banner(FORMS[key].name.toUpperCase(), '', 1.4, FORMS[key].color);
     // signature entrances
     if (key === 'cinder') {
       this.flare = 1;
@@ -247,7 +251,8 @@ export class Player {
 
   // ------------------------------------------------------------------ damage
   hurt(dmg, type, o = {}) {
-    if (G.over || this.invuln > 0) return 'immune';
+    if (G.over || this.invuln > 0 || G.ult?.active) return 'immune';
+    dmg *= G.diff?.dmg ?? 1;
     const f = this.form;
     let mult = 1;
     if (f === 'boy') mult = 0.75;
@@ -288,6 +293,7 @@ export class Player {
     const d = dmg * mult;
     this.hp -= d;
     this.lastHurt = 0;
+    G.ult?.gain(d / 2); // taking hits while transformed charges the ultimate too
     G.hud.hurt(d);
     if (d > 2) G.audio.play('hurt', 0.12);
     if (this.hp <= 0) {
@@ -425,6 +431,8 @@ export class Player {
     }
 
     // ---- form abilities
+    if (canAct && Input.hit('KeyR')) G.ult.tryStart();
+    if (G.ult.active) return; // the ultimate's cutscene takes over from here
     if (canAct) this.abilities(dt);
     else { this.raying = false; this.rayMesh.visible = false; this.prism = false; }
 
@@ -497,6 +505,7 @@ export class Player {
     const wst = G.watch.state;
     st.watchPose = damp(st.watchPose, wst === 'selecting' || wst === 'slamming' ? 1 : 0, 14, Math.max(dt, 0.004));
     st.dialUp = G.watch.dialUp;
+    st.sel = G.watch.sel;
     st.slam = wst === 'slamming' ? Math.min(1, G.watch.slamT / 0.12) : 0;
 
     // ---- animate model
@@ -879,7 +888,7 @@ export class Player {
           else {
             const front = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
             const car = G.world.nearestCar(front, 3.2);
-            const en = E.nearest(front, 3.4, (e) => e.type !== 'boss' && !e.flying);
+            const en = E.nearest(front, 3.4, (e) => !e.boss && !e.flying);
             if (en && (!car || en.pos.distanceTo(front) < Math.hypot(car.pos.x - front.x, car.pos.z - front.z))) {
               this.held = { kind: 'enemy', ref: en };
               en.grabbed = true; en.caged = null;
@@ -934,7 +943,7 @@ export class Player {
         }
         if (Input.hit('KeyE') && this.ready('tie') && !this.vortex) {
           let t = this.aim.target;
-          if (!t || t.pos.distanceTo(this.pos) > 25 || t.type === 'boss') t = E.nearest(this.pos, 16, (e) => e.type !== 'boss' && !e.flying && !e.tied);
+          if (!t || t.pos.distanceTo(this.pos) > 25 || t.boss) t = E.nearest(this.pos, 16, (e) => !e.boss && !e.flying && !e.tied);
           if (t) {
             this.cool('tie');
             const from = this.pos.clone();

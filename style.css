@@ -43,6 +43,23 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 .ab.cooling { opacity: .55; }
 .ab.active { border-color: var(--formc); box-shadow: 0 0 10px var(--formc); }
 
+/* ultimate meter (above the ability chips) */
+#ult { position: absolute; left: 20px; bottom: 82px; width: 300px; padding: 7px 12px 9px; background: var(--panel); transform-origin: 0 100%;
+  border: 1px solid rgba(255,255,255,.18); border-radius: 10px; transition: border-color .2s, box-shadow .2s, opacity .2s; }
+#ult .ultHead { display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: .16em; font-size: 13px; }
+#ult .ultK { padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; color: var(--formc); }
+#ultName { flex: 1; }
+#ultPct { font-size: 11px; opacity: .8; }
+#ult .ultBar { margin-top: 6px; height: 8px; background: rgba(0,0,0,.6); border-radius: 4px; overflow: hidden; }
+#ultFill { height: 100%; width: 0; background: linear-gradient(90deg, #fff6, var(--formc)); transition: width .15s; }
+#ult.kid { opacity: .6; }
+#ult.kid #ultFill { background: linear-gradient(90deg, #fff3, #39ff7a); }
+#ult.ready:not(.kid) { border-color: var(--formc); box-shadow: 0 0 18px var(--formc), inset 0 0 12px rgba(255,255,255,.08); animation: ultPulse .9s ease-in-out infinite; }
+#ult.ready:not(.kid) #ultPct { color: var(--formc); opacity: 1; }
+#ult.ready:not(.kid) #ultFill { background: linear-gradient(90deg, var(--formc), #fff, var(--formc)); background-size: 200% 100%; animation: ultSheen 1.2s linear infinite; }
+@keyframes ultPulse { 50% { transform: scale(1.04); } }
+@keyframes ultSheen { to { background-position: -200% 0; } }
+
 #watchWidget { position: absolute; right: 22px; bottom: 18px; width: 128px; text-align: center; transition: transform .2s; transform-origin: 50% 100%; }
 #watchWidget.up { transform: scale(1.28) translateY(-8px); }
 #watchSvg { width: 128px; height: 128px; color: var(--wc); filter: drop-shadow(0 0 6px var(--wc)); }
@@ -74,6 +91,23 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 #bannerMain { font-size: 54px; font-weight: 900; letter-spacing: .18em; text-shadow: 0 4px 18px #000; }
 #bannerSub { font-size: 18px; letter-spacing: .2em; opacity: .85; margin-top: 4px; text-shadow: 0 2px 6px #000; }
 
+/* transformation cutscene */
+#hud.cine > :not(#flash) { visibility: hidden; }
+#cine { position: fixed; inset: 0; pointer-events: none; overflow: hidden; }
+#cine .lb { position: absolute; left: 0; right: 0; height: 11vh; background: #000; transition: transform .45s cubic-bezier(.2,.8,.2,1); }
+#cine .lb.top { top: 0; transform: translateY(-100%); }
+#cine .lb.bot { bottom: 0; transform: translateY(100%); }
+#cine.on .lb { transform: none; }
+#cineSkip { position: absolute; right: 22px; top: 50%; transform: translateY(-50%); font-size: 11px; font-weight: 700; letter-spacing: .25em; opacity: .5; }
+#cineCard { position: absolute; left: 7vw; bottom: calc(11vh + 4vh); max-width: 86vw; opacity: 0; transform: translateX(-40px);
+  transition: opacity .35s, transform .6s cubic-bezier(.2,.8,.2,1); }
+#cineCard.show { opacity: 1; transform: none; }
+#cineName { font-size: clamp(34px, 7vw, 88px); font-weight: 900; letter-spacing: .14em; line-height: 1; color: var(--formc);
+  text-shadow: 0 0 26px var(--formc), 0 4px 18px #000; }
+#cine.ult #cineName { font-size: clamp(38px, 8vw, 104px); }
+#cine.ult #cineTag { color: var(--formc); }
+#cineTag { margin-top: 10px; font-size: clamp(12px, 1.5vw, 18px); font-weight: 700; letter-spacing: .38em; text-transform: uppercase; text-shadow: 0 2px 6px #000; }
+
 .screen { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
   background: radial-gradient(ellipse at center, rgba(10,25,15,.6), rgba(0,0,0,.88)); }
 .panel { background: var(--panel); border: 1px solid rgba(57,255,122,.35); border-radius: 16px; padding: 28px 34px; width: 860px; max-width: calc(100vw - 32px);
@@ -93,6 +127,15 @@ ul.forms li { margin-bottom: 6px; line-height: 1.4; }
 kbd { display: inline-block; padding: 0 6px; border: 1px solid rgba(255,255,255,.35); border-bottom-width: 2px; border-radius: 4px; font-size: 12px; font-family: inherit; background: rgba(255,255,255,.06); }
 .g { color: var(--green); } .r { color: var(--red); } .y { color: var(--yellow); }
 .c1 { color: #ff8a2a; } .c2 { color: #ff5a4a; } .c3 { color: #5aa8ff; } .c4 { color: #4dff9a; }
+ul.forms i { opacity: .75; }
+.diffRow { margin-top: 4px; }
+#diff { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 3px; outline: none; cursor: pointer;
+  background: linear-gradient(90deg, var(--green) var(--pct, 33%), rgba(255,255,255,.15) var(--pct, 33%)); }
+#diff::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+#diff::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); }
+.diffTicks { display: flex; justify-content: space-between; margin-top: 4px; font-size: 11px; letter-spacing: .1em; opacity: .6; }
+.diffInfo { margin-top: 6px; font-size: 13px; opacity: .9; }
+.diffInfo b { color: var(--green); letter-spacing: .15em; margin-right: 6px; }
 button { margin-top: 22px; width: 100%; padding: 14px; font-size: 18px; font-weight: 800; letter-spacing: .25em; color: #04150a; background: var(--green);
   border: 0; border-radius: 10px; cursor: pointer; box-shadow: 0 0 20px rgba(57,255,122,.5); }
 button:hover { filter: brightness(1.1); }

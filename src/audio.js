@@ -128,6 +128,56 @@ export const Sfx = {
       case 'wave': [392, 523, 659, 784].forEach((f, i) => T(f, { type: 'triangle', dur: 0.3, vol: 0.09, delay: i * 0.09 })); break;
       case 'victory': [523, 659, 784, 1046, 784, 1046].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.1, delay: i * 0.12 })); break;
       case 'tie': T(1000, { type: 'triangle', f2: 2000, dur: 0.25, vol: 0.07 }); break;
+      // transformation cutscene
+      case 'charge': T(220, { type: 'sawtooth', f2: 1400, dur: 0.6, vol: 0.06, attack: 0.05 }); N({ type: 'bandpass', f: 600, f2: 4000, dur: 0.6, vol: 0.12, q: 2, attack: 0.05 }); break;
+      case 'roarCinder':
+        N({ f: 300, f2: 1200, dur: 1.3, vol: 0.55, attack: 0.12 });
+        T(95, { type: 'sawtooth', f2: 62, dur: 1.2, vol: 0.14, attack: 0.08 }); T(142, { type: 'sawtooth', f2: 90, dur: 1.1, vol: 0.08, attack: 0.08 });
+        N({ type: 'highpass', f: 2500, dur: 1.0, vol: 0.08, delay: 0.1 });
+        break;
+      case 'roarQuad':
+        T(70, { type: 'sawtooth', f2: 48, dur: 1.4, vol: 0.2, attack: 0.1 }); T(105, { type: 'square', f2: 72, dur: 1.3, vol: 0.06, attack: 0.1 });
+        N({ f: 260, f2: 520, dur: 1.4, vol: 0.6, attack: 0.15 });
+        break;
+      case 'screech':
+        T(1100, { type: 'sawtooth', f2: 2600, dur: 0.45, vol: 0.06, attack: 0.02 }); T(1650, { type: 'square', f2: 3300, dur: 0.38, vol: 0.03 });
+        N({ type: 'bandpass', f: 2400, f2: 5200, dur: 0.5, vol: 0.18, q: 3 });
+        break;
+      case 'roarShard':
+        [1760, 1320, 990, 660].forEach((f, i) => T(f, { type: 'triangle', f2: f * 0.7, dur: 0.9, vol: 0.05, delay: i * 0.04 }));
+        T(110, { type: 'sawtooth', f2: 75, dur: 1.1, vol: 0.1, attack: 0.08 });
+        N({ type: 'bandpass', f: 1800, f2: 600, dur: 1.0, vol: 0.2, q: 1.5 });
+        break;
+      // ultimates
+      case 'ultReady': [523, 784, 1046, 1568].forEach((f, i) => T(f, { type: 'triangle', dur: 0.4, vol: 0.08, delay: i * 0.07 })); T(2093, { dur: 0.6, vol: 0.05, delay: 0.3 }); break;
+      case 'ultCharge':
+        T(110, { type: 'sawtooth', f2: 880, dur: 1.0, vol: 0.07, attack: 0.3 }); T(165, { type: 'sawtooth', f2: 1320, dur: 1.0, vol: 0.04, attack: 0.3 });
+        N({ type: 'bandpass', f: 300, f2: 5000, dur: 1.0, vol: 0.15, q: 2, attack: 0.3 });
+        break;
+      case 'sunHum': T(55, { type: 'sawtooth', f2: 110, dur: 1.0, vol: 0.18, attack: 0.3 }); T(82, { type: 'square', f2: 165, dur: 1.0, vol: 0.05, attack: 0.3 }); N({ f: 200, f2: 2400, dur: 1.0, vol: 0.3, attack: 0.4 }); break;
+      case 'supernova':
+        N({ f: 3000, f2: 50, dur: 2.6, vol: 0.95 }); T(60, { f2: 20, dur: 2.4, vol: 0.7 }); T(90, { type: 'sawtooth', f2: 30, dur: 1.8, vol: 0.15 });
+        N({ type: 'highpass', f: 3000, dur: 1.2, vol: 0.2, delay: 0.1 });
+        break;
+      case 'earthbreak':
+        N({ f: 500, f2: 40, dur: 2.2, vol: 0.95 }); T(48, { f2: 18, dur: 2.0, vol: 0.75 }); T(72, { type: 'square', f2: 25, dur: 1.2, vol: 0.12 });
+        for (let i = 0; i < 6; i++) N({ f: 900, f2: 200, dur: 0.25, vol: 0.25, delay: 0.1 + i * 0.07 });
+        break;
+      case 'tick': T(3200, { type: 'square', dur: 0.02, vol: 0.1 }); T(1600, { type: 'square', dur: 0.03, vol: 0.06, delay: 0.015 }); break;
+      case 'timeStop':
+        T(1760, { type: 'triangle', f2: 220, dur: 0.9, vol: 0.1 }); T(2640, { type: 'sine', dur: 1.4, vol: 0.06 }); T(3520, { type: 'sine', dur: 1.6, vol: 0.04, delay: 0.05 });
+        N({ type: 'bandpass', f: 6000, f2: 300, dur: 0.7, vol: 0.2, q: 1.5 });
+        break;
+      case 'timeResume':
+        T(220, { type: 'triangle', f2: 1760, dur: 0.35, vol: 0.12 }); N({ type: 'bandpass', f: 300, f2: 6000, dur: 0.35, vol: 0.3, q: 1.2 });
+        N({ f: 1200, f2: 80, dur: 0.9, vol: 0.5, delay: 0.3 });
+        break;
+      case 'prismRise': [660, 990, 1320, 1980].forEach((f, i) => T(f, { type: 'triangle', f2: f * 1.5, dur: 0.9, vol: 0.05, delay: i * 0.06, attack: 0.2 })); break;
+      case 'prismFire':
+        T(2200, { type: 'sawtooth', f2: 400, dur: 0.6, vol: 0.12 }); T(3300, { type: 'triangle', f2: 1100, dur: 0.8, vol: 0.08 });
+        N({ type: 'highpass', f: 2500, dur: 0.7, vol: 0.3 }); N({ f: 600, f2: 60, dur: 1.2, vol: 0.4, delay: 0.05 });
+        break;
+      case 'bossRoar': T(55, { type: 'sawtooth', f2: 40, dur: 1.4, vol: 0.18, attack: 0.1 }); T(110, { type: 'square', f2: 70, dur: 1.2, vol: 0.06 }); N({ f: 300, f2: 120, dur: 1.4, vol: 0.4, attack: 0.1 }); [392, 523, 659].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.08, delay: 0.2 + i * 0.1 })); break;
     }
   },
 };

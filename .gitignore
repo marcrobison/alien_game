@@ -1,3 +1,5 @@
 node_modules/
 .DS_Store
 *.log
+# cutscene GIFs written by the ?capture tool through tools/devserver.py
+captures/
