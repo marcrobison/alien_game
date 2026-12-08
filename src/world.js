@@ -57,7 +57,8 @@ export class World {
     this.cars = [];
     this.barriers = [];
     this.hydrants = [];
-    this.trees = [];       // circle colliders {x,z,r,h}
+    this.trees = [];       // circle colliders {x,z,r,h}; real trees also carry parts/ranges so Quadbrute can uproot them
+    this.loose = [];       // uprooted trees: held, flying or lying felled in the street
     this.fires = [];
     this.zones = [];       // puddles / oil
     this.raining = false;
@@ -162,14 +163,23 @@ export class World {
       for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
       g.applyMatrix4(m.matrixWorld);
       const key = m.material.uuid + (m.castShadow ? 's' : '') + (m.receiveShadow ? 'r' : '');
-      if (!byMat.has(key)) byMat.set(key, { mat: m.material, cast: m.castShadow, recv: m.receiveShadow, geos: [] });
+      if (!byMat.has(key)) byMat.set(key, { mat: m.material, cast: m.castShadow, recv: m.receiveShadow, geos: [], owners: [] });
       byMat.get(key).geos.push(g);
+      byMat.get(key).owners.push(m.userData.tree || null);
     }
-    for (const { mat, cast, recv, geos } of byMat.values()) {
+    for (const { mat, cast, recv, geos, owners } of byMat.values()) {
       const merged = mergeGeometries(geos, false);
       const mesh = new THREE.Mesh(merged, mat);
       mesh.castShadow = cast; mesh.receiveShadow = recv;
       this.scene.add(mesh);
+      // every piece is non-indexed, so the merge just concatenates vertices: remember where each
+      // tree's vertices landed, so uprooting it can collapse them out of the batch
+      let off = 0;
+      geos.forEach((g, i) => {
+        const n = g.attributes.position.count;
+        if (owners[i]) (owners[i].ranges = owners[i].ranges || []).push({ mesh, start: off, count: n });
+        off += n;
+      });
     }
     this.statics = [];
   }
@@ -391,13 +401,17 @@ export class World {
     const leafMats = [1, 2, 3].map((k) => new THREE.MeshStandardMaterial({ map: leafCard(k), alphaTest: 0.45, alphaToCoverage: true, roughness: 0.75,
       color: new THREE.Color().setHSL(0.25 + k * 0.01, 0.25, 0.75) }));
     const addTree = (x, z) => {
+      // the tree's meshes are baked into the static batch like any prop; tree.parts keeps the
+      // originals so uproot() can rebuild it as a live object (see mergeStatic / uproot)
+      const tree = { x, z, r: 0.5, h: 5, kind: 'tree', parts: [], hp: 6 };
+      const part = (m) => { m.userData.tree = tree; tree.parts.push(m); this.addStatic(m); };
       const th = rand(2.6, 3.4), sc = rand(0.85, 1.2);
       const t = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * sc, 0.3 * sc, th, 8, 1).translate(0, th / 2, 0), trunkMat);
-      t.position.set(x, 0, z); t.castShadow = true; this.addStatic(t);
+      t.position.set(x, 0, z); t.castShadow = true; part(t);
       for (let k = 0; k < 3; k++) {
         const br = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.11, 1.8, 5).translate(0, 0.9, 0), trunkMat);
         br.position.set(x, th - 0.4 - k * 0.3, z); br.rotation.set(rand(0.5, 0.9), k * 2.1 + rand(-0.3, 0.3), 0, 'YXZ');
-        br.castShadow = true; this.addStatic(br);
+        br.castShadow = true; part(br);
       }
       const cy = th + 1.4 * sc, R = 2.1 * sc;
       const cards = [];
@@ -414,8 +428,9 @@ export class World {
       }
       const canopy = new THREE.Mesh(mergeGeometries(cards), pick(leafMats));
       canopy.position.set(x, cy, z); canopy.castShadow = true; canopy.receiveShadow = true;
-      this.addStatic(canopy);
-      this.trees.push({ x, z, r: 0.5, h: 5 });
+      part(canopy);
+      tree.top = cy; tree.crown = R;
+      this.trees.push(tree);
     };
     for (let k = 0; k < 16; k++) {
       let x, z;
@@ -914,9 +929,88 @@ export class World {
     return best;
   }
 
+  // ------------------------------------------------------------------ trees
+  // A standing tree near pos that can be pulled up, or a felled one lying in the street.
+  nearestTree(pos, maxD) {
+    let best = null, bd = maxD;
+    for (const t of this.trees) {
+      if (!t.parts) continue;
+      const d = Math.hypot(t.x - pos.x, t.z - pos.z);
+      if (d < bd) { bd = d; best = t; }
+    }
+    for (const t of this.loose) {
+      if (t.state !== 'felled' || t.hp <= 0) continue;
+      const p = t.group.position, d = Math.hypot(p.x - pos.x, p.z - pos.z) - 1;
+      if (d < bd) { bd = d; best = t; }
+    }
+    return best;
+  }
+
+  // Pull a tree out of the ground: collapse its vertices out of the static batch and rebuild it
+  // from its original meshes as one live group, pivoting at the base of the trunk.
+  uproot(t) {
+    if (t.group) { t.state = 'held'; t.group.scale.setScalar(1); return t.group; }
+    for (const r of t.ranges) {
+      const pos = r.mesh.geometry.attributes.position;
+      for (let i = r.start; i < r.start + r.count; i++) pos.setXYZ(i, t.x, -60, t.z);
+      pos.needsUpdate = true;
+    }
+    const g = new THREE.Group();
+    g.position.set(t.x, 0, t.z);
+    for (const m of t.parts) {
+      const c = new THREE.Mesh(m.geometry, m.material);
+      c.position.copy(m.position).sub(g.position);
+      c.quaternion.copy(m.quaternion);
+      c.castShadow = true; c.receiveShadow = m.receiveShadow;
+      g.add(c);
+    }
+    this.scene.add(g);
+    this.trees.splice(this.trees.indexOf(t), 1);
+    t.group = g; t.state = 'held';
+    this.loose.push(t);
+    const base = new V3(t.x, 0.2, t.z);
+    G.fx.dust(base, 18, 1.6, 0x5a4a36);
+    G.fx.emit('norm', base, { add: false, count: 16, color: 0x4a3a28, spread: 5, up: 5, life: [0.5, 1], size: [0.1, 0.24], grav: -20, drag: 0.4 });
+    G.fx.decal('crater', t.x, t.z, 2.2, 40);
+    return g;
+  }
+
+  leafBurst(pos, n = 30) {
+    G.fx.emit('norm', pos, { add: false, count: n, color: 0x5a7a34, spread: 7, up: 4, life: [0.8, 1.6], size: [0.12, 0.26], grav: -6, drag: 1.4, colorVar: 0.25 });
+  }
+
+  // A thrown (or dropped) tree comes to rest lying along `yaw`, its crown propped on the ground.
+  // It can be picked up again until it has taken too many blows, then it splinters.
+  fell(t, pos, yaw) {
+    if (t.hp <= 0) { this.splinter(t, pos); return; }
+    const g = t.group;
+    g.position.set(pos.x, 0.15, pos.z);
+    this.resolveCircle(g.position, 1);
+    g.rotation.set(Math.PI / 2 - 0.42, yaw, 0, 'YXZ');
+    t.state = 'felled'; t.life = 16;
+  }
+  splinter(t, pos = t.group.position) {
+    const c = pos.clone().setY(Math.max(pos.y, 1));
+    this.leafBurst(c, 50);
+    G.fx.emit('norm', c, { add: false, count: 26, color: 0x5a4430, spread: 9, up: 6, life: [0.6, 1.2], size: [0.12, 0.32], grav: -22, drag: 0.3 });
+    G.fx.dust(c.setY(0.3), 14, 2, 0x6a5a44);
+    G.audio.play('crack');
+    t.state = 'gone';
+    this.scene.remove(t.group);
+    this.loose.splice(this.loose.indexOf(t), 1);
+  }
+
   // ------------------------------------------------------------------ update
   update(dt) {
     const fx = G.fx;
+    // felled trees sink away after a while
+    for (let i = this.loose.length - 1; i >= 0; i--) {
+      const t = this.loose[i];
+      if (t.state !== 'felled') continue;
+      t.life -= dt;
+      if (t.life < 1) t.group.scale.setScalar(Math.max(t.life, 0.001));
+      if (t.life <= 0) { t.state = 'gone'; this.scene.remove(t.group); this.loose.splice(i, 1); }
+    }
     // fires
     for (let i = this.fires.length - 1; i >= 0; i--) {
       const f = this.fires[i];

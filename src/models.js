@@ -336,6 +336,13 @@ export function buildBoy() {
         arms[1].rotation.set(-1.55 * p, 0, -0.1 + 0.3 * p);
         elbows[1].rotation.x = -0.9 * (1 - p) - 0.05;
         torso.rotation.y = -0.4 * p;
+      } else if (st.atk === 'uppercut') {
+        // combo finisher: the fist comes up from the hip, the whole body rising with it
+        const p = pulse(st.atkT);
+        arms[1].rotation.set(-0.4 - 2.3 * p, 0, -0.1 + 0.2 * p);
+        elbows[1].rotation.x = -1.4 * (1 - p) - 0.3;
+        torso.rotation.y = -0.25 * p;
+        torso.rotation.x = -0.15 * p;
       } else torso.rotation.y = 0;
       // looking at the watch: face up in front of his chest, right hand beside the dial,
       // then driving down flat onto it for the slam (st.slam 0 → 1)
@@ -542,6 +549,15 @@ export function buildCinderskull() {
 }
 
 // ================================================================= QUADBRUTE
+// Quadbrute's left-arm poses for wielding a tree: [upper-left, lower-left], each
+// [shoulder pitch, shoulder roll, elbow]. Measured on the rig: at rest the fists are ~2.3 m
+// apart with the trunk leaning ~25° back over his left shoulder.
+const TREE_GRIP = {
+  rest: [[-2.9, 0.35, -0.2], [-0.9, 0, -1.2]],
+  windup: [[-3.3, 0.2, -0.1], [-2.2, 0.1, -0.9]],
+  slam: [[-1.2, 0.2, 0], [-2.3, 0.05, -1.5]],
+};
+
 export function buildQuadbrute() {
   RES = 1.3;
   const root = new THREE.Group();
@@ -668,12 +684,38 @@ export function buildQuadbrute() {
       } else torso.rotation.y = 0;
       if (st.holding === 'enemy') {
         for (const i of [2, 3]) { arms[i].A.rotation.set(-1.3, 0, arms[i].s * -0.3); arms[i].E.rotation.x = -0.5; }
+      } else if (st.holding === 'tree') {
+        // the trunk is gripped in his two LEFT fists (upper-left high, lower-left at the chest);
+        // player.js lays the tree along the line between them, so the hands drive the tree.
+        // A swing goes rest → wind-up (both raised, trunk far back) → slam (the upper fist drives
+        // forward and down past the lower one) → hold → back to rest.
+        const P = TREE_GRIP, t = atk === 'swing' ? st.atkT : 0;
+        let from = P.rest, to = P.rest, k = 0;
+        if (t > 0 && t < 0.4) { from = P.rest; to = P.windup; k = ss(0, 0.4, t); }
+        else if (t >= 0.4 && t < 0.6) { from = P.windup; to = P.slam; k = ss(0.4, 0.6, t); }
+        else if (t >= 0.6 && t < 0.8) { from = to = P.slam; }
+        else if (t >= 0.8) { from = P.slam; to = P.rest; k = ss(0.8, 1, t); }
+        [0, 2].forEach((i, j) => {
+          const a = from[j], b = to[j];
+          arms[i].A.rotation.set(lerp(a[0], b[0], k), 0, lerp(a[1], b[1], k));
+          arms[i].E.rotation.x = lerp(a[2], b[2], k);
+        });
+        // the free right arms brace in a guard, and join the slam
+        const slamK = t >= 0.4 ? ss(0.4, 0.6, t) * (1 - ss(0.8, 1, t)) : 0;
+        for (const i of [1, 3]) { arms[i].A.rotation.set(lerp(-1.1, -0.6, slamK), 0, arms[i].rest * 0.6); arms[i].E.rotation.x = -0.9; }
+        torso.rotation.x += 0.25 * slamK - 0.12 * (t > 0 && t < 0.4 ? ss(0, 0.4, t) : 0);
       } else if (st.holding === 'car') {
         for (const i of [0, 1]) { arms[i].A.rotation.set(-2.9, 0, arms[i].s * 0.25); arms[i].E.rotation.x = 0; }
         for (const i of [2, 3]) { arms[i].A.rotation.set(-2.6, 0, arms[i].s * 0.5); arms[i].E.rotation.x = -0.1; }
       }
       if (atk === 'throw') {
         for (const a of arms) { a.A.rotation.set(-2.6 + 1.6 * st.atkT, 0, a.rest); a.E.rotation.x = 0; }
+      } else if (atk === 'smash') {
+        // four-fist hammer: wind up high, then drive everything down
+        const t = st.atkT, up = t < 0.4 ? t / 0.4 : 1, down = clamp((t - 0.4) / 0.18, 0, 1);
+        const x = lerp(lerp(-1.2, -2.9, up), -0.7, down);
+        for (const a of arms) { a.A.rotation.set(x, 0, a.rest * 0.35); a.E.rotation.x = -0.2 * (1 - down); }
+        torso.rotation.x += -0.2 * up * (1 - down) + 0.3 * down;
       }
       // transformation cutscene: hunched, then rears up flexing all four arms with a bellow,
       // then swings them round in front for a thunderclap
