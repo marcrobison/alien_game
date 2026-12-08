@@ -272,7 +272,7 @@ async function recordCombo(name) {
   return encode(frames);
 }
 
-function setup() {
+function hook() {
   H = Math.round(W * innerHeight / innerWidth / 2) * 2;
   cvs = document.createElement('canvas'); cvs.width = W; cvs.height = H;
   ctx = cvs.getContext('2d', { willReadFrequently: true });
@@ -281,6 +281,10 @@ function setup() {
     G.composer.render = (...a) => { render(...a); if (rec) grab(); };
     G.composer._capHook = true;
   }
+}
+
+function setup() {
+  hook();
   // start the game without the robot waves
   $('title').classList.add('hidden');
   G.hud.show(true);
@@ -325,3 +329,18 @@ window.__at = async (t) => { while (!(G.ult.active && G.ult.t >= t)) await sleep
 window.__go = () => { G.paused = false; };
 window.__ult = async (form) => { await window.__stage(form); await sleep(1500); G.ult.charge = 1; G.ult.tryStart(); };
 window.__stage = async (form) => { setup(); const P = G.player, st = STAGE[form]; if (P.form !== 'boy') P.revert('manual'); clearStage(); P.pos.set(0, 0, 22); P.facing = P.moveYaw = Math.PI; G.camYaw = Math.PI; P.transform(form); G.watch.state = 'active'; G.watch.timeLeft = 60; P.invuln = 99; for (const [type, x, d] of st.robots) { const e = G.enemies.spawn(type, x, 22 - d); e.cd = 99; } };
+
+// Multiplayer: records whatever this player sees for `seconds` of game time (the game keeps
+// running, other players act as they like), e.g. await __recordMp('coop', 12) on the host's tab.
+window.__recordMp = async (name, seconds = 10) => {
+  hook();
+  gameClock = true; lastGrab = 0; rec = [];
+  const end = G.time + seconds;
+  while (G.time < end) await sleep(100);
+  const frames = rec; rec = null;
+  status(`Encoding ${name}…`);
+  await save(await encode(frames), `${name}.gif`);
+  gameClock = false;
+  status('Done.');
+  return frames.length;
+};

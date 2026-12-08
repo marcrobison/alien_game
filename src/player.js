@@ -30,6 +30,23 @@ const CHAIN_GAP = 0.9;
 const CHAIN = { boy: [3, 'UPPERCUT'], cinder: [4, 'METEOR'], quad: [4, 'QUAD SLAM'], velo: [3, 'RAZOR FLURRY'], shard: [3, 'SHARD STORM'], pound: [4, 'PILEDRIVER'], swing: [3, 'TIMBER!'] };
 const _v = new V3(), _v2 = new V3(), _v3 = new V3(), UP = new V3(0, 1, 0);
 
+// A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
+// through the upper-left one, so wherever the animation puts his hands (resting over the
+// shoulder, winding up, slamming down) the tree goes with them. Used for other players'
+// Quadbrutes in multiplayer too, hence a plain function of his model and position.
+export function gripTree(m, pos, t) {
+  const g = t.group;
+  m.root.updateMatrixWorld(true);
+  const hi = m.fistWorld(0, _v), lo = m.fistWorld(2, _v2);
+  // the trunk rests against the fists on the side away from his body, rather than running
+  // through their middles (it's thicker than his fist and would swallow it)
+  const out = _v3.subVectors(lo, pos).setY(0);
+  const axis = hi.sub(lo).normalize();
+  out.addScaledVector(axis, -out.dot(axis)).normalize();
+  g.quaternion.setFromUnitVectors(UP, axis);
+  g.position.copy(lo).addScaledVector(axis, -0.5).addScaledVector(out, 0.2); // a stub of trunk below the lower fist
+}
+
 // ======================================================================== crystal structures
 export class Crystals {
   constructor(scene) {
@@ -136,6 +153,8 @@ export class Player {
     }
     this.pos = new V3(0, 0, 22);
     this.vel = new V3();
+    this.knockV = new V3(); // multiplayer: shoves from other players' blows (versus)
+    this.down = false;      // multiplayer: knocked out, waiting to respawn
     this.form = 'boy';
     this.moveYaw = Math.PI; this.facing = Math.PI; this.speed = 0;
     this.hp = 100; this.maxHp = 100; this.boyHp = 100;
@@ -182,7 +201,9 @@ export class Player {
 
   // ------------------------------------------------------------------ transform / revert
   // cinematic: the transformation cutscene shows the form's name itself, so skip the banner
-  transform(key, { cinematic = false } = {}) {
+  transform(key, o) { return G.mp ? G.mp.as(null, () => this.doTransform(key, o)) : this.doTransform(key, o); }
+  revert(reason) { return G.mp ? G.mp.as(null, () => this.doRevert(reason)) : this.doRevert(reason); }
+  doTransform(key, { cinematic = false } = {}) {
     const old = this.models[this.form];
     if (this.form === 'boy') this.boyHp = this.hp;
     old.root.visible = false;
@@ -226,7 +247,7 @@ export class Player {
     }
   }
 
-  revert(reason) {
+  doRevert(reason) {
     if (this.form === 'boy') return;
     this.dropHeld(true);
     if (this.vortex) this.endVortex();
@@ -256,8 +277,8 @@ export class Player {
 
   // ------------------------------------------------------------------ damage
   hurt(dmg, type, o = {}) {
-    if (G.over || this.invuln > 0 || G.ult?.active) return 'immune';
-    dmg *= G.diff?.dmg ?? 1;
+    if (G.over || this.down || this.invuln > 0 || G.ult?.active) return 'immune';
+    if (!o.pvp) dmg *= G.diff?.dmg ?? 1; // difficulty scales the robots, not other players
     const f = this.form;
     let mult = 1;
     if (f === 'boy') mult = 0.75;
@@ -309,7 +330,14 @@ export class Player {
     return 'hit';
   }
 
+  // versus: another player's blow shoves him (robots' knockback is built into their attacks)
+  push(v) {
+    this.knockV.x += v.x; this.knockV.z += v.z;
+    if (v.y > 0) { this.vel.y = Math.max(this.vel.y, v.y); this.onGround = false; }
+  }
+
   die() {
+    if (G.mp) { G.mp.onLocalDown(); return; } // multiplayer: down for a few seconds, not game over
     this.hp = 0;
     G.over = true;
     G.fx.burst(this.center(), 0xff3030, 0.3, 3, 0.8);
@@ -362,7 +390,7 @@ export class Player {
   dropHeld(silent) {
     const h = this.held;
     if (!h) return;
-    if (h.kind === 'enemy') { h.ref.grabbed = false; h.ref.stun = Math.max(h.ref.stun, 0.5); }
+    if (h.kind === 'enemy') G.enemies.release(h.ref, 0.5);
     else if (h.kind === 'car') {
       const car = h.ref;
       car.state = 'parked';
@@ -471,6 +499,12 @@ export class Player {
       this.onGround = false;
     }
 
+    // ---- shoved by another player (versus)
+    if (this.knockV.lengthSq() > 0.01) {
+      this.pos.x += this.knockV.x * dt; this.pos.z += this.knockV.z * dt;
+      this.knockV.multiplyScalar(Math.exp(-5 * dt));
+    }
+
     // ---- vertical
     let grav = GRAV;
     if (this.wallRun) {
@@ -542,7 +576,7 @@ export class Player {
     else if (this.spinout <= 0) { m.body.rotation.x = this.form === 'velo' ? 0 : 0; m.body.position.z = 0; }
     const flick = this.invuln > 0 && this.invuln < 0.6 && Math.sin(st.t * 40) > 0.3;
     m.root.visible = !flick;
-    if (this.held?.kind === 'tree') this.gripTree(this.held.ref);
+    if (this.held?.kind === 'tree') gripTree(m, this.pos, this.held.ref);
 
     // ---- per-form light (glow onto surroundings)
     const [lc, li] = F.light;
@@ -895,10 +929,8 @@ export class Player {
             G.fx.shake(fin ? 0.5 : 0.15);
             if (fin && !e.dead) {
               this.held = null; st.holding = null;
-              e.grabbed = false;
               const g = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
-              e.pos.set(g.x, G.world.groundY(g.x, g.z, this.pos.y + 1), g.z);
-              e.stun = Math.max(e.stun, 2.2); e.trip = Math.max(e.trip, 2.2);
+              E.pile(e, g.setY(G.world.groundY(g.x, g.z, this.pos.y + 1)));
               E.aoe(e.pos.clone().setY(e.pos.y + 0.6), 4, 28, { exclude: e, knock: 12, up: 6 });
               G.fx.decal('crater', g.x, g.z, 3, 30, undefined, 1, { y: e.pos.y });
               G.fx.dust(e.pos.clone().setY(e.pos.y + 0.2), 16, 1.6);
@@ -963,7 +995,7 @@ export class Player {
             const front = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
             const flat = (x, z) => Math.hypot(x - front.x, z - front.z);
             const cands = [];
-            const en = E.nearest(front, 3.4, (e) => !e.boss && !e.flying);
+            const en = E.nearest(front, 3.4, (e) => !e.boss && !e.flying && !e.grabbed);
             if (en) cands.push(['enemy', en, flat(en.pos.x, en.pos.z) - 0.5]);
             const car = G.world.nearestCar(front, 3.2);
             if (car) cands.push(['car', car, flat(car.pos.x, car.pos.z)]);
@@ -980,7 +1012,7 @@ export class Player {
               G.hud.toast('Uprooted a tree! LMB to swing it, E to throw.', 1.8);
             } else if (pick === 'enemy') {
               this.held = { kind: 'enemy', ref: en };
-              en.grabbed = true; en.caged = null;
+              E.grab(en);
               st.holding = 'enemy';
               G.audio.play('grab');
               G.hud.toast('Grabbed! LMB to pound it, E to throw.', 1.6);
@@ -1083,7 +1115,8 @@ export class Player {
         }
         if (Input.hit('KeyE') && this.ready('cage')) {
           let t = this.aim.target;
-          if (!t || t.pos.distanceTo(this.pos) > 40) t = E.nearest(this.pos, 18, (e) => !e.caged);
+          if (t?.rival != null) t = null; // crystal cages hold robots, not other players
+          if (!t || t.pos.distanceTo(this.pos) > 40) t = E.nearest(this.pos, 18, (e) => !e.caged && e.rival == null);
           if (t && !t.caged) {
             this.cool('cage');
             this.startAtk('cage', 0.45);
@@ -1142,22 +1175,6 @@ export class Player {
     G.fx.shake(0.3);
   }
 
-  // A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
-  // through the upper-left one, so wherever the animation puts his hands (resting over the
-  // shoulder, winding up, slamming down) the tree goes with them.
-  gripTree(t) {
-    const m = this.model, g = t.group;
-    m.root.updateMatrixWorld(true);
-    const hi = m.fistWorld(0, _v), lo = m.fistWorld(2, _v2);
-    // the trunk rests against the fists on the side away from his body, rather than running
-    // through their middles (it's thicker than his fist and would swallow it)
-    const out = _v3.subVectors(lo, this.pos).setY(0);
-    const axis = hi.sub(lo).normalize();
-    out.addScaledVector(axis, -out.dot(axis)).normalize();
-    g.quaternion.setFromUnitVectors(UP, axis);
-    g.position.copy(lo).addScaledVector(axis, -0.5).addScaledVector(out, 0.2); // a stub of trunk below the lower fist
-  }
-
   // the swung tree hits the street where its crown comes down
   treeImpact(t, fin) {
     const g = t.group;
@@ -1209,7 +1226,7 @@ export class Player {
             G.audio.play('whoosh');
           }
         } else {
-          t.tied = 6; t.stun = Math.max(t.stun, 6);
+          G.enemies.tie(t);
           G.enemies.damage(t, 10, {});
           G.fx.ring(c, 0x5aa8ff, 0.4, t.radius + 0.6, 0.4, { vertical: false });
           G.audio.play('tie');

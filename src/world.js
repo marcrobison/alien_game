@@ -63,6 +63,12 @@ export class World {
     this.zones = [];       // puddles / oil
     this.raining = false;
     this.build();
+    // network names for the things players pick up, throw and wreck (the city is built from a
+    // fixed seed, so these line up on every machine in a multiplayer game)
+    this.treeById = new Map();
+    this.trees.forEach((t, i) => { if (t.parts) { t.id = i; t.netRef = ['T', i]; this.treeById.set(i, t); } });
+    this.cars.forEach((c, i) => { c.netRef = ['C', i]; });
+    this.barriers.forEach((b, i) => { b.netRef = ['B', i]; });
   }
 
   // ------------------------------------------------------------------ build

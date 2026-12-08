@@ -20,6 +20,8 @@ import { Cutscene } from './cutscene.js';
 import { Ultimate } from './ultimate.js';
 import { Combo } from './combo.js';
 import { DIFFS, loadDifficulty, saveDifficulty } from './difficulty.js';
+import { Net } from './net.js';
+import { Multiplayer, KO_GOAL, SLOT_COLORS } from './mp.js';
 import { V3, clamp, damp, dirFromYaw } from './util.js';
 
 const canvas = document.getElementById('game');
@@ -84,11 +86,23 @@ scene.add(sun, sun.target);
 G.audio = Sfx;
 G.hud = Hud.init();
 G.fx = new Effects(scene);
-G.world = new World(scene);
+// The city is built from a fixed seed, so every player in a multiplayer game walks the same
+// streets and the same trees and cars have the same ids. (Everything after the build stays random.)
+{
+  const random = Math.random;
+  let a = 0x51a7e;
+  Math.random = () => { // mulberry32
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  try { G.world = new World(scene); } finally { Math.random = random; }
+}
 G.proj = new Projectiles(scene);
 G.crystals = new Crystals(scene);
 G.enemies = new Enemies(scene);
-G.player = new Player(scene);
+G.player = G.me = new Player(scene);
 G.watch = new Watch();
 G.cine = new Cutscene();
 G.ult = new Ultimate();
@@ -201,11 +215,25 @@ function start() {
   G.hud.show(true);
   G.running = true;
   Input.lock();
-  G.enemies.waves.start();
-  G.hud.toast('Robots inbound! Press Q to pop up the watch dial.', 3.5);
+  const mp = G.mp;
+  if (!mp) {
+    G.enemies.waves.start();
+    G.hud.toast('Robots inbound! Press Q to pop up the watch dial.', 3.5);
+    return;
+  }
+  $('ult').classList.add('hidden');
+  if (mp.coop) {
+    if (mp.host) G.enemies.waves.start(); // the host runs the waves; guests see them
+    G.hud.toast('Co-op: robots inbound! Stick together. (Click the game to grab the mouse.)', 4);
+  } else {
+    document.querySelector('#topright .sub').textContent = 'KNOCKOUTS';
+    G.hud.setWave('VERSUS', `First to ${KO_GOAL} knockouts wins`);
+    G.hud.toast('Versus: knock the others out! (Click the game to grab the mouse.)', 4);
+  }
 }
 $('startBtn').addEventListener('click', start);
 function resume() {
+  if (G.mpMenu) { G.mpMenu = false; G.mp.menu = false; $('pause').classList.add('hidden'); Input.lock(); return; }
   if (!G.paused) return;
   G.paused = false;
   $('pause').classList.add('hidden');
@@ -215,25 +243,117 @@ $('pause').addEventListener('click', resume);
 canvas.addEventListener('click', () => { if (G.running && !G.paused && !G.over && !Input.locked) Input.lock(); });
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === canvas) hadLock = true;
-  else if (hadLock && G.running && !G.over && !G.paused) pause();
+  else if (hadLock && G.running && !G.over && !G.paused && !G.mpMenu) pause();
 });
-function pause() { G.paused = true; $('pause').classList.remove('hidden'); }
+// multiplayer can't stop the clock for everyone: the menu just lets go of the controls
+function pause() {
+  if (G.mp) {
+    G.mpMenu = true; G.mp.menu = true;
+    $('pauseTitle').textContent = 'MENU';
+    $('pauseSub').textContent = 'The game keeps running for everyone else. Click to jump back in.';
+  } else G.paused = true;
+  $('pause').classList.remove('hidden');
+}
 addEventListener('keydown', (e) => {
-  if (e.code === 'KeyP' && G.running && !G.over) { if (G.paused) resume(); else { pause(); document.exitPointerLock?.(); } }
+  if (e.code === 'KeyP' && G.running && !G.over) { if (G.paused || G.mpMenu) resume(); else { pause(); document.exitPointerLock?.(); } }
 });
-G.gameOver = (won) => {
+// info (multiplayer): {winner} in versus, {lost: reason} when the connection or host is gone
+G.gameOver = (won, info = {}) => {
   if (G.overShown) return;
   G.overShown = true;
   G.over = true;
   document.exitPointerLock?.();
   $('over').classList.remove('hidden');
-  $('overTitle').textContent = won ? 'CITY SAVED' : 'GAME OVER';
+  $('pause').classList.add('hidden');
+  let title = won ? 'CITY SAVED' : 'GAME OVER';
+  let sub = won ? `All three bosses are scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
+  if (G.mp) {
+    if (info.lost) { title = 'DISCONNECTED'; sub = info.lost; }
+    else {
+      G.mp.over(won, info);
+      ({ title, sub } = G.mp.overText(won, info));
+    }
+  }
+  $('overTitle').textContent = title;
   $('overTitle').style.color = won ? '#39ff7a' : '#ff4a4a';
-  $('overSub').textContent = won ? `All three bosses are scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
+  $('overSub').textContent = sub;
   if (G.combo.best >= 5) $('overSub').textContent += ` · Best combo: ${G.combo.best} hits`;
   if (won) Sfx.play('victory');
 };
 $('restartBtn').addEventListener('click', () => location.reload());
+
+// ------------------------------------------------------------------ multiplayer lobby
+const lobby = { name: $('mpName'), code: $('mpCode'), box: $('mpLobby'), room: $('mpRoom'), mode: $('mpMode'), list: $('mpPlayers'), start: $('mpStart'), note: $('mpNote') };
+lobby.name.value = localStorage.getItem('hourglass.name') || '';
+lobby.name.addEventListener('change', () => localStorage.setItem('hourglass.name', lobby.name.value.trim()));
+const note = (msg, bad = false) => { lobby.note.textContent = msg; lobby.note.classList.toggle('bad', bad); };
+function showLobby() {
+  const inRoom = !!Net.room;
+  lobby.box.classList.toggle('hidden', !inRoom);
+  $('mpJoinRow').classList.toggle('hidden', inRoom);
+  $('startBtn').disabled = inRoom;
+  if (!inRoom) return;
+  lobby.room.textContent = Net.room;
+  lobby.mode.textContent = Net.mode === 'versus' ? `VERSUS · first to ${KO_GOAL} knockouts` : 'CO-OP · the robot waves, together';
+  lobby.list.replaceChildren(...Net.players.map((p) => {
+    const li = document.createElement('li');
+    li.textContent = p.name + (p.id === Net.hostId ? ' (host)' : '') + (p.id === Net.id ? ' (you)' : '');
+    li.style.color = SLOT_COLORS[p.id % 4];
+    return li;
+  }));
+  const ready = Net.players.length >= 2;
+  lobby.start.classList.toggle('hidden', !Net.isHost);
+  lobby.start.disabled = !ready;
+  note(Net.isHost ? (ready ? 'Everyone in? Start when ready (the difficulty slider applies to everyone).' : 'Share the code: friends open this page and join with it.') : 'Waiting for the host to start…');
+}
+async function connectThen(msg) {
+  const name = lobby.name.value.trim();
+  localStorage.setItem('hourglass.name', name);
+  try {
+    await Net.connect();
+  } catch (err) { note(err.message, true); return; }
+  Net.send({ ...msg, name });
+}
+$('mpHostCoop').addEventListener('click', () => connectThen({ t: 'host', mode: 'coop' }));
+$('mpHostVs').addEventListener('click', () => connectThen({ t: 'host', mode: 'versus' }));
+$('mpJoin').addEventListener('click', () => {
+  const code = lobby.code.value.trim().toUpperCase();
+  if (!/^[A-Z]{4}$/.test(code)) { note('Room codes are four letters.', true); return; }
+  connectThen({ t: 'join', room: code });
+});
+lobby.code.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('mpJoin').click(); });
+lobby.start.addEventListener('click', () => Net.send({ t: 'start', opts: { diff: +diffIn.value } }));
+Net.on.room = showLobby;
+Net.on.players = showLobby;
+Net.on.left = showLobby;
+Net.on.err = (m) => note(m.msg, true);
+Net.on.closed = (m) => { showLobby(); note(m.why, true); };
+Net.on.drop = () => { showLobby(); note('Lost the connection to the game server.', true); };
+Net.on.start = (m) => {
+  const d = DIFFS[m.opts?.diff] ?? G.diff;
+  G.diff = d;
+  G.mp = new Multiplayer(m);
+  G.mp.placeLocal();
+  startTicker();
+  start();
+};
+
+// A background tab gets no animation frames (some browsers stop them for windows that are
+// covered or embedded, too, while still calling the page visible). In multiplayer the game has to
+// keep going anyway (the host's tab runs the robots for everyone), so whenever frames stop
+// arriving a worker's timer steps it, without rendering.
+let ticker = null, lastRaf = 0;
+function startTicker() {
+  if (ticker) return;
+  ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 50);'], { type: 'text/javascript' })));
+  ticker.onmessage = () => {
+    if (performance.now() - lastRaf < 250) return;
+    const raw = Math.min(clock.getDelta(), 0.25);
+    const n = Math.max(1, Math.ceil(raw / 0.05));
+    for (let i = 0; i < n; i++) simulate(raw / n);
+    Input.endFrame();
+  };
+}
 
 // ------------------------------------------------------------------ camera
 const camState = { pivot: new V3(0, 2, 22), dist: 5.5, h: 1.5, fov: 65 };
@@ -313,16 +433,15 @@ function adapt(raw) {
 // 60 fps cap: high-refresh monitors would otherwise run the GPU flat out for frames nobody needs.
 const FRAME_MS = 1000 / 60;
 let lastFrame = 0;
-function frame(now = performance.now()) {
-  requestAnimationFrame(frame);
-  if (now - lastFrame < FRAME_MS - 1.5) return;
-  lastFrame = now;
-  const raw = clock.getDelta();
-  adapt(raw);
-  const rdt = Math.min(raw, 0.05);
+function simulate(rdt) {
   if (G.running && !G.paused) {
     const dt = rdt * G.timeScale;
     G.time += dt;
+    if (G.mp) {
+      G.mp.step(dt, rdt);
+      updateCamera(rdt);
+      return;
+    }
     if (!G.over) G.watch.update(dt, rdt);
     if (G.ult.active) {
       // ultimate cutscene: robots stop thinking but still get flung; time itself may slow or
@@ -370,6 +489,15 @@ function frame(now = performance.now()) {
     G.player.models.boy.anim(G.player.st, rdt);
     attractCamera(attractT);
   }
+}
+function frame(now = performance.now()) {
+  requestAnimationFrame(frame);
+  lastRaf = performance.now();
+  if (now - lastFrame < FRAME_MS - 1.5) return;
+  lastFrame = now;
+  const raw = clock.getDelta();
+  adapt(raw);
+  simulate(Math.min(raw, 0.05));
   const pp = G.player.pos;
   sun.position.copy(pp).add(SUN_OFF);
   sun.target.position.copy(pp);

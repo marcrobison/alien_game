@@ -4,6 +4,8 @@ import { Input } from './input.js';
 import { pick } from './util.js';
 
 export const FORM_ORDER = ['cinder', 'quad', 'velo', 'shard'];
+// the transformation cutscene freezes the world, so multiplayer transforms on the spot instead
+const cutscenes = () => (G.mp ? null : G.cine);
 const GREEN = new THREE.Color(0x39ff7a), RED = new THREE.Color(0xff3030), YELLOW = new THREE.Color(0xffb020);
 
 // The device's state machine: ready → selecting (dial up) → slam → cutscene → active → warning → recharge → ready
@@ -51,7 +53,7 @@ export class Watch {
   slam() {
     this.state = 'slamming';
     this.slamT = 0;
-    if (!G.cine) G.audio.play('slam'); // the cutscene plays it when his palm hits the dial
+    if (!cutscenes()) G.audio.play('slam'); // the cutscene plays it when his palm hits the dial
     G.hud.showSelector(false);
     let form = FORM_ORDER[this.sel];
     if (Math.random() < 0.08) {
@@ -89,7 +91,8 @@ export class Watch {
       case 'slamming':
         this.slamT += rdt;
         // with the cutscene, the slam itself is shown in it, so it starts straight away
-        if ((G.cine || this.slamT >= 0.16) && this.pending) {
+        const cine = cutscenes();
+        if ((cine || this.slamT >= 0.16) && this.pending) {
           const f = this.pending; this.pending = null;
           const begin = () => {
             this.state = 'active';
@@ -98,7 +101,7 @@ export class Watch {
           };
           // the transformation cutscene swaps the model itself and hands control back when it ends;
           // the timer doesn't start until then
-          if (G.cine) { this.state = 'cutscene'; G.cine.start(f, begin); }
+          if (cine) { this.state = 'cutscene'; cine.start(f, begin); }
           else { P.transform(f); begin(); }
         }
         break;
@@ -131,7 +134,8 @@ export class Watch {
     // dial animation (pops up on a spring)
     const up = this.state === 'selecting' ? 1 : 0;
     this.dialUp += (up - this.dialUp) * (1 - Math.exp(-rdt * 22));
-    G.timeScale = this.state === 'selecting' ? 0.25 : 1;
+    // (multiplayer: time can't slow down for one player)
+    G.timeScale = this.state === 'selecting' && !G.mp ? 0.25 : 1;
 
     // colour: green ready, red timing-out/recharging, yellow malfunction
     let label = 'READY', frac = 1;

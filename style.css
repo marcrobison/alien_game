@@ -152,3 +152,29 @@ ul.forms i { opacity: .75; }
 button { margin-top: 22px; width: 100%; padding: 14px; font-size: 18px; font-weight: 800; letter-spacing: .25em; color: #04150a; background: var(--green);
   border: 0; border-radius: 10px; cursor: pointer; box-shadow: 0 0 20px rgba(57,255,122,.5); }
 button:hover { filter: brightness(1.1); }
+
+/* multiplayer lobby (title screen) */
+#mp { margin-top: 18px; padding-top: 4px; border-top: 1px solid rgba(57,255,122,.2); }
+.mpHint { color: #cfd8d2; opacity: .6; font-weight: 400; letter-spacing: .05em; text-transform: none; margin-left: 8px; }
+.mpLine { display: flex; gap: 10px; margin-top: 8px; }
+.mpLine input { flex: 1 1 0; min-width: 0; padding: 10px 12px; font: inherit; font-size: 15px; color: #e8fff0; background: rgba(0,0,0,.35);
+  border: 1px solid rgba(57,255,122,.35); border-radius: 8px; outline: none; }
+.mpLine input:focus { border-color: var(--green); }
+#mpCode { text-transform: uppercase; letter-spacing: .4em; font-weight: 800; }
+button.alt { flex: 1 1 0; margin-top: 0; padding: 10px; font-size: 13px; letter-spacing: .18em; color: var(--green); background: rgba(57,255,122,.08);
+  border: 1px solid rgba(57,255,122,.5); box-shadow: none; }
+button:disabled { opacity: .45; cursor: default; filter: none; }
+#mpLobby { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: rgba(57,255,122,.06); border: 1px solid rgba(57,255,122,.25); }
+.mpRoomRow { font-size: 13px; letter-spacing: .2em; opacity: .9; }
+#mpRoom { font-size: 26px; letter-spacing: .35em; color: var(--green); margin: 0 10px; user-select: all; }
+#mpMode { font-size: 12px; opacity: .75; }
+#mpPlayers { margin-top: 8px; font-weight: 700; }
+#mpStart { margin-top: 12px; }
+#mpNote { margin-top: 8px; min-height: 1.3em; font-size: 13px; opacity: .85; }
+#mpNote.bad { color: var(--red); opacity: 1; }
+/* in game: who's playing */
+#mpBoard { margin-top: 10px; font-size: 13px; min-width: 190px; }
+#mpBoard .mpRow { display: flex; justify-content: space-between; gap: 14px; padding: 2px 0; border-right: 3px solid var(--pc); padding-right: 8px; margin-bottom: 3px; }
+#mpBoard .n { color: var(--pc); font-weight: 700; }
+#mpBoard .v { opacity: .85; }
+#mpBoard .down .v { color: var(--red); opacity: 1; }

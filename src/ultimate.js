@@ -614,6 +614,7 @@ export class Ultimate {
   // points: 100 fills the meter (scaled by difficulty). Only charges while transformed.
   gain(points) {
     const P = G.player;
+    if (G.mp) return; // ultimates stop time for the whole city: single-player only
     if (this.active || !P || P.form === 'boy' || !(points > 0)) return;
     const was = this.charge;
     this.charge = Math.min(1, this.charge + points / 100 * (G.diff?.ult ?? 1));
@@ -630,6 +631,7 @@ export class Ultimate {
 
   tryStart() {
     const P = G.player;
+    if (G.mp) { G.hud.toast('Ultimates are single-player only.', 1.4); return; }
     if (this.active || G.cine?.active) return;
     if (P.form === 'boy') { G.hud.toast(this.ready ? 'Transform first: ultimates are alien-only.' : `Ultimate ${Math.floor(this.charge * 100)}%: transform and fight to charge it.`, 1.6); return; }
     if (!this.ready) { G.audio.play('buzz'); G.hud.toast(`Ultimate charging: ${Math.floor(this.charge * 100)}%`, 1.2); return; }

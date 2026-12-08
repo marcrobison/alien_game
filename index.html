@@ -32,7 +32,7 @@
     <div id="waveText">WAVE 1</div>
     <div id="enemyText"></div>
   </div>
-  <div id="topright"><div id="scoreText">0</div><div class="sub">SCORE</div></div>
+  <div id="topright"><div id="scoreText">0</div><div class="sub">SCORE</div><div id="mpBoard" class="hidden"></div></div>
 
   <div id="abilities"></div>
 
@@ -87,7 +87,7 @@
           <li><kbd>WASD</kbd> move · <kbd>Mouse</kbd> look</li>
           <li><kbd>Space</kbd> jump · <kbd>Shift</kbd> sprint (kid)</li>
           <li><kbd>LMB</kbd> / <kbd>RMB</kbd> / <kbd>E</kbd> / <kbd>F</kbd> abilities</li>
-          <li><kbd>Esc</kbd> pause</li>
+          <li><kbd>Esc</kbd> pause (in multiplayer: a menu, the game keeps going)</li>
           <li><b>Combos:</b> chain hits to build a score multiplier (up to ×3); keep attacking with <kbd>LMB</kbd> for each form's finisher</li>
         </ul>
         <h3>The watch</h3>
@@ -117,10 +117,28 @@
       </div>
     </div>
     <button id="startBtn">CLICK TO START</button>
+    <div id="mp">
+      <h3>Multiplayer <span class="mpHint">up to 4 players on this server · co-op against the waves, or versus</span></h3>
+      <div class="mpLine">
+        <input id="mpName" maxlength="16" placeholder="Your name" autocomplete="off" spellcheck="false" />
+        <button id="mpHostCoop" class="alt">HOST CO-OP</button>
+        <button id="mpHostVs" class="alt">HOST VERSUS</button>
+      </div>
+      <div class="mpLine" id="mpJoinRow">
+        <input id="mpCode" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false" />
+        <button id="mpJoin" class="alt">JOIN GAME</button>
+      </div>
+      <div id="mpLobby" class="hidden">
+        <div class="mpRoomRow">ROOM <b id="mpRoom"></b> <span id="mpMode"></span></div>
+        <ul id="mpPlayers"></ul>
+        <button id="mpStart" class="hidden">START MULTIPLAYER</button>
+      </div>
+      <div id="mpNote"></div>
+    </div>
   </div>
 </div>
 
-<div id="pause" class="screen hidden"><div class="panel small"><h2>PAUSED</h2><p>Click to resume</p></div></div>
+<div id="pause" class="screen hidden"><div class="panel small"><h2 id="pauseTitle">PAUSED</h2><p id="pauseSub">Click to resume</p></div></div>
 <div id="over" class="screen hidden"><div class="panel small"><h2 id="overTitle">GAME OVER</h2><p id="overSub"></p><button id="restartBtn">PLAY AGAIN</button></div></div>
 
 <script type="module" src="src/main.js"></script>
