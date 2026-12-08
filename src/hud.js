@@ -20,6 +20,7 @@ export const Hud = {
       toast: $('toast'), banner: $('banner'), bMain: $('bannerMain'), bSub: $('bannerSub'),
       wave: $('waveText'), enemies: $('enemyText'), score: $('scoreText'),
       vig: $('vignette'), flash: $('flash'),
+      ult: $('ult'), ultFill: $('ultFill'), ultName: $('ultName'), ultPct: $('ultPct'),
     };
     this.sils = FORM_ORDER.map((k) => {
       const d = document.createElement('div');
@@ -65,6 +66,18 @@ export const Hud = {
     this.el.timer.style.strokeDasharray = `${(frac * 100).toFixed(1)} 100`;
     if (label !== this._wl) { this.el.wlabel.textContent = label; this._wl = label; }
     this.el.watch.classList.toggle('up', up);
+  },
+  // ultimate meter: fills toward R; glows and pulses when full (and only usable as an alien)
+  setUlt(frac, name, alien) {
+    const pct = Math.floor(frac * 100);
+    const key = `${pct}|${name}|${alien}`;
+    if (key === this._ult) return;
+    this._ult = key;
+    this.el.ultFill.style.width = `${frac * 100}%`;
+    this.el.ultName.textContent = name;
+    this.el.ultPct.textContent = frac >= 1 ? (alien ? 'READY' : 'TRANSFORM') : `${pct}%`;
+    this.el.ult.classList.toggle('ready', frac >= 1);
+    this.el.ult.classList.toggle('kid', !alien);
   },
   showSelector(on) { this.el.sel.classList.toggle('hidden', !on); },
   setSel(i) {

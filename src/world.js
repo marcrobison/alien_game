@@ -921,6 +921,7 @@ export class World {
     for (let i = this.fires.length - 1; i >= 0; i--) {
       const f = this.fires[i];
       f.t += dt;
+      if (f.burnOut && f.t > f.burnOut) f.intensity -= dt * 0.5; // burning oil runs out
       if (f.intensity <= 0.02) {
         fx.smoke(new V3(f.pos.x, f.pos.y + f.yOff + 0.5, f.pos.z), 6);
         if (f.car) f.car.fire = null;

@@ -36,6 +36,11 @@
 
   <div id="abilities"></div>
 
+  <div id="ult" class="kid">
+    <div class="ultHead"><span class="ultK">R</span><span id="ultName">ULTIMATE</span><span id="ultPct">0%</span></div>
+    <div class="ultBar"><div id="ultFill"></div></div>
+  </div>
+
   <div id="watchWidget">
     <svg viewBox="0 0 100 100" id="watchSvg">
       <rect x="22" y="0" width="56" height="100" rx="10" class="w-strap"/>
@@ -89,17 +94,24 @@
           <li><kbd>Wheel</kbd> / <kbd>←</kbd><kbd>→</kbd> / <kbd>1-4</kbd> turn the ring</li>
           <li><kbd>Click</kbd> / <kbd>Space</kbd> slam it down (again to skip the transformation)</li>
           <li><kbd>T</kbd> tap the emblem to change back early</li>
+          <li><kbd>R</kbd> unleash the alien's <b>ultimate</b> when the meter is full (it charges as you deal and take damage)</li>
           <li><span class="g">Green</span> ready · <span class="r">Red</span> timing out / recharging · <span class="y">Yellow</span> malfunction</li>
         </ul>
       </div>
       <div>
         <h3>Forms</h3>
         <ul class="forms">
-          <li><b class="c1">Cinderskull</b> fire, flight, melts steel, drinks fire. Hates water.</li>
-          <li><b class="c2">Quadbrute</b> four arms, grabs and throws cars, thunderclap, block-leap. Slow to turn.</li>
-          <li><b class="c3">Velocirazor</b> blinding speed, runs up walls and across water, vortex. Slips on oil and gravel.</li>
-          <li><b class="c4">Shardjaw</b> crystal walls and cages, shards, reflects lasers. Sonic attacks crack him.</li>
+          <li><b class="c1">Cinderskull</b> fire, flight, melts steel, drinks fire. Hates water. <i>Ultimate: Supernova</i> boils away all water, lights oil.</li>
+          <li><b class="c2">Quadbrute</b> four arms, grabs and throws cars, thunderclap, block-leap. Slow to turn. <i>Ultimate: Earthbreaker</i> topples bosses.</li>
+          <li><b class="c3">Velocirazor</b> blinding speed, runs up walls and across water, vortex. Slips on oil and gravel. <i>Ultimate: Stopwatch</i> shreds swarms.</li>
+          <li><b class="c4">Shardjaw</b> crystal walls and cages, shards, reflects lasers. Sonic attacks crack him. <i>Ultimate: Prism Cathedral</i> drinks lasers.</li>
         </ul>
+        <h3>Difficulty</h3>
+        <div class="diffRow">
+          <input type="range" id="diff" min="0" max="3" step="1" value="1" />
+          <div class="diffTicks"><span>Easy</span><span>Normal</span><span>Hard</span><span>Insane</span></div>
+          <div class="diffInfo"><b id="diffName">NORMAL</b> <span id="diffBlurb"></span></div>
+        </div>
       </div>
     </div>
     <button id="startBtn">CLICK TO START</button>

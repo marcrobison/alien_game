@@ -103,6 +103,7 @@ export class Watch {
         }
         break;
       case 'active':
+        if (G.ult?.active) break; // the clock holds while an ultimate plays
         this.timeLeft -= dt;
         if (this.timeLeft <= 10) {
           this.beepT -= dt;

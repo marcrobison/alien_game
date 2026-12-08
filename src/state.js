@@ -20,6 +20,8 @@ export const G = {
   paused: false,
   over: false,
   score: 0,
+  diff: null,        // difficulty preset (see difficulty.js)
+  ult: null,         // ultimate meter + ultimate cutscenes (ultimate.js)
 
   camYaw: Math.PI,
   camPitch: -0.22,

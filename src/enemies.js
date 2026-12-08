@@ -13,16 +13,26 @@ const DEF = {
   lancer: { hp: 110, speed: 3.6, range: 40, radius: 1.0, height: 2.1, score: 200 },
   howler: { hp: 95, speed: 4.2, range: 17, radius: 0.85, height: 1.8, score: 200 },
   skitter: { hp: 28, speed: 13, range: 5, radius: 0.45, height: 0.7, score: 60 },
-  boss: { hp: 2800, speed: 2.8, range: 32, radius: 3.0, height: 9, score: 5000 },
+  // bosses: one at the end of each level
+  tidecaller: { hp: 2000, speed: 3.2, range: 26, radius: 2.6, height: 6.5, score: 3000, boss: 'TIDECALLER' },
+  rustmother: { hp: 2300, speed: 4.6, range: 20, radius: 2.8, height: 4.2, score: 3500, boss: 'RUSTMOTHER' },
+  boss: { hp: 2800, speed: 2.8, range: 32, radius: 3.0, height: 9, score: 5000, boss: 'WARDEN' },
 };
+export const isBossType = (t) => !!DEF[t]?.boss;
 
+// Three levels of two waves; the second wave of each level brings its boss.
+export const LEVELS = [
+  { name: 'DOWNTOWN', sub: 'The Syndicate rolls in' },
+  { name: 'STORM DISTRICT', sub: 'Oil, rain and a nest of skitters' },
+  { name: 'THE WARDEN', sub: 'Their war machine comes for you' },
+];
 const WAVES = [
-  { name: 'Scrap Troopers', list: { trooper: 5 }, hint: 'Press Q to pop the dial, pick a form, click to slam it down.' },
-  { name: 'Soakers Incoming', list: { trooper: 5, soaker: 3 }, hint: 'Soaker drones spray water — bad news for Cinderskull.' },
-  { name: 'Skitter Swarm', list: { trooper: 4, skitter: 6, lancer: 2 }, hint: 'Skitters leak oil (Velocirazor beware). Shardjaw can reflect Lancer lasers with Shift.' },
-  { name: 'Storm Front', list: { howler: 3, soaker: 3, skitter: 5, trooper: 3 }, rain: true, hint: 'Rain hisses off Cinderskull. Howlers\' sonic rings crack Shardjaw.' },
-  { name: 'Full Assault', list: { lancer: 3, howler: 3, trooper: 6, soaker: 3, skitter: 6 } },
-  { name: 'WARDEN Mk-IX', list: { boss: 1, trooper: 4, skitter: 6 }, rain: true, hint: 'The Syndicate\'s war machine. It has every weakness covered — mix your forms.' },
+  { level: 0, name: 'Scrap Troopers', list: { trooper: 5 }, hint: 'Press Q to pop the dial, pick a form, click to slam it down.' },
+  { level: 0, name: 'TIDECALLER', list: { tidecaller: 1, trooper: 3, soaker: 3 }, hint: 'A walking water tank. It floods the street — bad news for Cinderskull, unless he goes Supernova.' },
+  { level: 1, name: 'Skitter Swarm', list: { trooper: 4, skitter: 6, lancer: 2 }, hint: 'Skitters leak oil (Velocirazor beware). Shardjaw can reflect Lancer lasers with Shift.' },
+  { level: 1, name: 'RUSTMOTHER', list: { rustmother: 1, howler: 2, soaker: 2, trooper: 3 }, rain: true, hint: 'The skitter queen. She lays swarms and lobs oil — Velocirazor\'s Stopwatch tears through broods.' },
+  { level: 2, name: 'Full Assault', list: { lancer: 3, howler: 3, trooper: 6, soaker: 3, skitter: 6 }, hint: 'Ultimates charge as you deal and take damage while transformed. R unleashes one.' },
+  { level: 2, name: 'WARDEN Mk-IX', list: { boss: 1, trooper: 4, skitter: 6 }, rain: true, hint: 'The Syndicate\'s war machine. Topple it with Quadbrute\'s Earthbreaker.' },
 ];
 
 const SPAWNS = [];
@@ -183,10 +193,81 @@ function buildEnemy(type) {
     const dish = new THREE.Mesh(new THREE.ConeGeometry(1.0, 0.7, 24, 1, true).rotateX(-Math.PI / 2), mm.dark); dish.position.z = 0.8; P.dishG.add(dish);
     P.core = new THREE.Mesh(new THREE.CircleGeometry(0.7, 24), mm.accent); P.core.position.z = 0.55; P.dishG.add(P.core);
     for (const x of [-1.2, 1.2]) { box(body, 1.4, 1.4, 1.2, mm.dark, x, 8.2, -1.6); box(body, 1.0, 0.1, 0.05, mm.accent, x, 8.2, -1.0); }
+  } else if (type === 'tidecaller') {
+    // a walking water tower: a glass tank sloshing on four squat legs, twin cannons up front
+    // and a sprinkler crown on top
+    P.legs = [];
+    for (const [sx, sz] of [[1, 1], [-1, 1], [1, -1], [-1, -1]]) {
+      const L = piv(body, sx * 1.6, 3.2, sz * 1.5);
+      const up = box(L, 0.7, 2.0, 0.7, mm.dark, sx * 0.45, -0.8, sz * 0.3);
+      up.rotation.z = sx * 0.45;
+      box(L, 0.6, 2.2, 0.6, metal, sx * 1.0, -2.3, sz * 0.55);
+      box(L, 1.2, 0.35, 1.2, mm.dark, sx * 1.1, -3.3, sz * 0.6);
+      P.legs.push(L);
+    }
+    box(body, 3.6, 0.9, 3.2, metal, 0, 3.3, 0);
+    box(body, 3.7, 0.12, 3.3, mm.accent, 0, 3.8, 0);
+    const tank = new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.45, 2.3, 24), mm.tank);
+    tank.position.y = 5.0; body.add(tank);
+    P.water = new THREE.Mesh(new THREE.CylinderGeometry(1.32, 1.32, 1, 24), new THREE.MeshStandardMaterial({ color: 0x2a7ad8, roughness: 0.1, emissive: 0x0a3a80, emissiveIntensity: 0.8 }));
+    P.water.position.y = 4.4; body.add(P.water);
+    for (const y of [3.9, 6.15]) { const ring = new THREE.Mesh(new THREE.TorusGeometry(1.5, 0.12, 8, 28).rotateX(Math.PI / 2), mm.dark); ring.position.y = y; body.add(ring); }
+    for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + 0.78; box(body, 0.18, 2.3, 0.18, mm.dark, Math.cos(a) * 1.5, 5.0, Math.sin(a) * 1.5); }
+    P.crown = piv(body, 0, 6.4, 0);
+    box(P.crown, 0.5, 0.6, 0.5, metal, 0, 0.1, 0);
+    for (let k = 0; k < 4; k++) { const n = box(P.crown, 1.6, 0.14, 0.14, mm.dark, 0, 0.35, 0); n.rotation.y = k * Math.PI / 4; }
+    P.head = piv(body, 0, 3.5, 1.65);
+    box(P.head, 2.2, 0.5, 0.3, mm.dark, 0, 0, 0);
+    box(P.head, 1.8, 0.12, 0.05, mm.eye, 0, 0.02, 0.17);
+    P.cannons = [];
+    for (const x of [-1.25, 1.25]) {
+      const c = piv(body, x, 3.0, 1.5);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.36, 1.6, 12).rotateX(Math.PI / 2), metal);
+      barrel.position.z = 0.5; barrel.castShadow = true; c.add(barrel);
+      P.cannons.push(c);
+    }
+  } else if (type === 'rustmother') {
+    // the skitter queen: a low armoured carapace on eight legs, oil sacs on her back,
+    // a cluster of eyes and grinding mandibles
+    P.legs = [];
+    for (let k = 0; k < 8; k++) {
+      const s = k < 4 ? 1 : -1, row = (k % 4) - 1.5;
+      const L = piv(body, s * 1.3, 2.3, row * 0.9);
+      const up = box(L, 2.2, 0.28, 0.28, mm.dark, s * 1.0, 0.45, 0);
+      up.rotation.z = s * 0.45;
+      const lo = box(L, 0.24, 2.7, 0.24, metal, s * 2.05, -0.65, 0);
+      lo.rotation.z = -s * 0.25;
+      L.userData.s = s; L.userData.row = row;
+      P.legs.push(L);
+    }
+    const shell = new THREE.Mesh(new THREE.SphereGeometry(1.9, 22, 14), metal);
+    shell.scale.set(1, 0.55, 1.35); shell.position.y = 2.5; shell.castShadow = true; body.add(shell);
+    box(body, 3.0, 0.1, 3.8, mm.accent, 0, 2.55, 0);
+    P.sacs = [];
+    for (const [x, z, r] of [[-0.7, -0.9, 0.7], [0.75, -0.7, 0.6], [0, -1.6, 0.55], [0, 0.1, 0.5]]) {
+      const sac = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), mm.oil);
+      sac.position.set(x, 3.2, z); body.add(sac); P.sacs.push(sac);
+    }
+    P.head = piv(body, 0, 2.3, 2.3);
+    const hd = new THREE.Mesh(new THREE.SphereGeometry(0.85, 16, 12), mm.dark);
+    hd.scale.set(1.1, 0.75, 0.9); hd.castShadow = true; P.head.add(hd);
+    P.lenses = [];
+    for (const [x, y, r] of [[-0.3, 0.25, 0.13], [0.3, 0.25, 0.13], [-0.55, 0.05, 0.1], [0.55, 0.05, 0.1], [0, 0.4, 0.09], [-0.15, 0.02, 0.08], [0.15, 0.02, 0.08]]) {
+      const l = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), mm.eye);
+      l.position.set(x, y, 0.7); P.head.add(l); P.lenses.push(l);
+    }
+    P.mandibles = [];
+    for (const s of [1, -1]) {
+      const m = piv(P.head, s * 0.35, -0.35, 0.55);
+      const blade = box(m, 0.16, 0.16, 0.9, metal, 0, 0, 0.4);
+      blade.rotation.y = -s * 0.35;
+      P.mandibles.push(m);
+    }
+    P.muzzle = piv(body, 0, 3.6, -0.8);
   }
   // health bar
   const hb = new THREE.Group();
-  const w = type === 'boss' ? 5 : 1.2;
+  const w = DEF[type].boss ? 5 : 1.2;
   const bg = new THREE.Mesh(new THREE.PlaneGeometry(w + 0.06, 0.16), mm.hbBg);
   const fg = new THREE.Mesh(new THREE.PlaneGeometry(w, 0.1).translate(w / 2, 0, 0), mm.hbFg);
   fg.position.set(-w / 2, 0, 0.01);
@@ -215,8 +296,9 @@ export class Enemies {
   spawn(type, x, z) {
     const d = DEF[type];
     const { root, body, P } = buildEnemy(type);
+    const hp = Math.round(d.hp * (G.diff?.hp ?? 1));
     const e = {
-      type, root, body, P, ...d, maxHp: d.hp,
+      type, root, body, P, ...d, hp, maxHp: hp, boss: !!d.boss, bossName: d.boss || null, topple: 0,
       pos: new V3(x, d.flying ? 12 : 0, z), kv: new V3(), yaw: 0, t: rand(0, 10),
       cd: rand(1, 2.5), stun: 0, tied: 0, trip: 0, burn: 0, caged: null, grabbed: false, thrown: false, lifted: 0,
       strafe: Math.random() < 0.5 ? 1 : -1, strafeT: rand(2, 5), stuckT: 0, lastPos: new V3(x, 0, z), detour: 0, detourDir: 1,
@@ -224,7 +306,6 @@ export class Enemies {
       altitude: rand(6.5, 9),
     };
     e.yaw = Math.atan2(G.player.pos.x - x, G.player.pos.z - z);
-    if (type === 'boss') e.hb = true;
     root.position.copy(e.pos);
     this.scene.add(root);
     this.list.push(e);
@@ -263,12 +344,14 @@ export class Enemies {
 
   damage(e, amt, o = {}) {
     if (e.dead) return;
-    if (e.type === 'boss') { if (o.stun) o.stun *= 0.15; if (o.knock) o.knock = o.knock.clone ? o.knock.clone().multiplyScalar(0.04) : o.knock; }
+    if (e.boss) { if (o.stun) o.stun *= 0.15; if (o.knock) o.knock = o.knock.clone ? o.knock.clone().multiplyScalar(0.04) : o.knock; }
+    // everything the player's alien does to robots charges the ultimate (not the ultimate itself)
+    if (!o.noCharge) G.ult?.gain(Math.min(amt, e.hp) / 12);
     e.hp -= amt;
     e.hitFlash = 0.1;
     if (o.knock && o.knock.isVector3 && !e.grabbed) e.kv.add(o.knock);
     if (o.stun) e.stun = Math.max(e.stun, o.stun);
-    if (o.trip && e.type !== 'boss' && !e.flying) e.trip = Math.max(e.trip, o.trip);
+    if (o.trip && !e.boss && !e.flying) e.trip = Math.max(e.trip, o.trip);
     if (o.burn) e.burn = Math.max(e.burn, o.burn);
     if (!o.silent) { G.fx.sparks(this.center(e, _v), 0xffc070, 6, 6); G.audio.play('hit', 0.05); }
     if (e.hp <= 0) this.kill(e);
@@ -290,7 +373,7 @@ export class Enemies {
         knock.normalize().multiplyScalar((o.knock || 0) * fall);
         knock.y = (o.up || 0) * fall;
       }
-      this.damage(e, dmg * fall, { knock, stun: o.stun, burn: o.burn, silent: o.silent });
+      this.damage(e, dmg * fall, { knock, stun: o.stun, burn: o.burn, silent: o.silent, noCharge: o.noCharge });
     }
     return n;
   }
@@ -304,7 +387,7 @@ export class Enemies {
 
   vortexPull(c, r, dt, power) {
     for (const e of this.list) {
-      if (e.dead || e.type === 'boss' || e.grabbed) continue;
+      if (e.dead || e.boss || e.grabbed) continue;
       const dx = e.pos.x - c.x, dz = e.pos.z - c.z, d = Math.hypot(dx, dz);
       if (d > r) continue;
       e.lifted = 0.2;
@@ -328,16 +411,22 @@ export class Enemies {
     if (e.dead) return;
     e.dead = true;
     const c = this.center(e, new V3());
-    G.fx.explosion(c, e.type === 'boss' ? 3 : e.type === 'skitter' ? 0.5 : 0.8);
-    G.fx.debris(c, 0x2a2c33, e.type === 'boss' ? 40 : 10, 9);
-    G.fx.decal('scorch', e.pos.x, e.pos.z, e.type === 'boss' ? 10 : 2.5, 30);
+    G.fx.explosion(c, e.boss ? 3 : e.type === 'skitter' ? 0.5 : 0.8);
+    G.fx.debris(c, 0x2a2c33, e.boss ? 40 : 10, 9);
+    G.fx.decal('scorch', e.pos.x, e.pos.z, e.boss ? 10 : 2.5, 30);
     G.audio.play('enemyDie', 0.04);
-    if (e.type === 'boss') { G.audio.play('explode'); G.fx.shake(1.5); for (let k = 0; k < 6; k++) setTimeout(() => G.fx.explosion(c.clone().add(new V3(rand(-4, 4), rand(-3, 3), rand(-4, 4))), 1.5), k * 180); }
+    if (e.boss) {
+      G.audio.play('explode'); G.fx.shake(1.5);
+      for (let k = 0; k < 6; k++) setTimeout(() => G.fx.explosion(c.clone().add(new V3(rand(-4, 4), rand(-3, 3), rand(-4, 4))), 1.5), k * 180);
+      if (e.type === 'tidecaller') { G.fx.water(c, 60, { x: 0, y: 8, z: 0 }, 9); for (let k = 0; k < 6; k++) G.world.addZone('puddle', e.pos.x + rand(-5, 5), e.pos.z + rand(-5, 5), 3, 20); }
+      if (e.type === 'rustmother') for (let k = 0; k < 5; k++) G.world.addZone('oil', e.pos.x + rand(-5, 5), e.pos.z + rand(-5, 5), 2.5, 30);
+      G.hud.banner(`${e.bossName} DOWN`, `+${e.score.toLocaleString()}`, 2.5, '#39ff7a');
+    }
     G.score += e.score;
     if (G.player.held?.ref === e) { G.player.held = null; G.player.st.holding = null; }
     this.scene.remove(e.root);
     this.list.splice(this.list.indexOf(e), 1);
-    const drops = e.type === 'boss' ? 5 : Math.random() < 0.2 ? 1 : 0;
+    const drops = e.boss ? 5 : Math.random() < 0.2 ? 1 : 0;
     for (let k = 0; k < drops; k++) this.dropOrb(c.clone().add(new V3(rand(-2, 2), 0, rand(-2, 2))));
   }
 
@@ -358,10 +447,10 @@ export class Enemies {
     G.proj.spawn('bullet', src, dir.multiplyScalar(36), { owner: 'enemy', dmg: 6, source: e });
     G.fx.emit('add', src, { count: 3, color: 0xffd070, spread: 1.5, life: [0.05, 0.12], size: [0.2, 0.3], intensity: 3 });
   }
-  fireWater(e, from) {
+  fireWater(e, from, at = null) {
     const P = G.player;
     const src = from || e.P.muzzle.getWorldPosition(new V3());
-    const tgt = P.center(_v).add(new V3(rand(-1, 1), 0, rand(-1, 1)));
+    const tgt = at ? _v.copy(at) : P.center(_v).add(new V3(rand(-1, 1), 0, rand(-1, 1)));
     const d = tgt.clone().sub(src);
     const T = clamp(d.length() / 20, 0.3, 1.6);
     const vel = d.divideScalar(T); vel.y += 0.5 * 9 * T;
@@ -390,7 +479,7 @@ export class Enemies {
         const rLen = Math.min(W.raycast(pc, out, 70), 70);
         const rEnd = pc.clone().addScaledVector(out, rLen);
         for (const t of this.list.slice()) {
-          if (pointSegDist(this.center(t, _v), pc, rEnd) < t.radius + 0.6) this.damage(t, t.type === 'boss' ? 90 : 75, { burn: 1 });
+          if (pointSegDist(this.center(t, _v), pc, rEnd) < t.radius + 0.6) this.damage(t, t.boss ? 90 : 75, { burn: 1 });
         }
         G.fx.beam(pc, rEnd, 0x7affb0, 0.22, 0.3, 3.5);
         G.fx.burst(pc, 0x7affb0, 0.3, 1.6, 0.25, 0.8);
@@ -416,9 +505,19 @@ export class Enemies {
     const vel = new V3(rand(-4, 4), 14, rand(-4, 4));
     G.proj.spawn('missile', from, vel, { owner: 'enemy', dmg: 16, source: e, life: 6 });
   }
+  // a lobbed glob of oil that leaves a slick where it lands
+  fireOil(e, from, at) {
+    const d = at.clone().sub(from);
+    const T = clamp(d.length() / 16, 0.6, 1.8);
+    const vel = d.divideScalar(T); vel.y += 0.5 * 9 * T;
+    G.proj.spawn('oil', from, vel, { owner: 'enemy', dmg: 10, source: e, life: 5 });
+    G.audio.play('splash', 0.1);
+  }
 
   // ------------------------------------------------------------------ update
-  update(dt) {
+  // noAI: robots keep their physics (knockback, falling) but don't think, attack or spawn;
+  // used while an ultimate cutscene plays
+  update(dt, { noAI = false } = {}) {
     const P = G.player, W = G.world, fx = G.fx;
     const pp = P.pos;
     const crystalCols = G.crystals.colliders();
@@ -426,6 +525,7 @@ export class Enemies {
       if (e.dead) continue;
       e.t += dt;
       e.stun = Math.max(0, e.stun - dt);
+      e.topple = Math.max(0, e.topple - dt);
       e.tied = Math.max(0, e.tied - dt);
       e.trip = Math.max(0, e.trip - dt);
       e.lifted = Math.max(0, e.lifted - dt);
@@ -468,13 +568,13 @@ export class Enemies {
       // ---------- AI
       const toP = _v3.set(pp.x - e.pos.x, 0, pp.z - e.pos.z);
       const dist = toP.length();
-      if (!disabled && !G.over) {
+      if (!disabled && !G.over && !noAI) {
         const wantYaw = Math.atan2(toP.x, toP.z);
-        e.yaw = turnToward(e.yaw, wantYaw, (e.type === 'boss' ? 1.2 : 6) * dt);
+        e.yaw = turnToward(e.yaw, wantYaw, (e.boss ? 1.2 : 6) * dt);
         this.think(e, dt, dist, toP);
       }
       // stuck → detour sideways for a moment
-      e.stuckT += dt;
+      if (!noAI) e.stuckT += dt;
       if (e.stuckT > 1) {
         if (e.pos.distanceTo(e.lastPos) < 0.6 && dist > e.range * 0.8 && !disabled) { e.detour = 1.6; e.detourDir = Math.random() < 0.5 ? 1 : -1; }
         e.lastPos.copy(e.pos); e.stuckT = 0;
@@ -495,7 +595,7 @@ export class Enemies {
 
     // sonic rings
     const pc = P.center(new V3());
-    for (let i = this.sonics.length - 1; i >= 0; i--) {
+    for (let i = noAI ? -1 : this.sonics.length - 1; i >= 0; i--) {
       const s = this.sonics[i];
       s.r += s.speed * dt;
       const d = Math.hypot(pc.x - s.c.x, pc.z - s.c.z);
@@ -526,7 +626,7 @@ export class Enemies {
       if (o.life <= 0) { this.scene.remove(o.mesh); this.orbs.splice(i, 1); }
     }
 
-    this.waves.update(dt);
+    if (!noAI) this.waves.update(dt);
   }
 
   slam(e) {
@@ -572,6 +672,14 @@ export class Enemies {
     } else if (e.type === 'boss') {
       if (dist > e.range) move.copy(dir); else if (dist < 14) move.copy(dir).negate().multiplyScalar(0.5); else move.copy(side).multiplyScalar(0.4 * e.strafe);
       this.bossThink(e, dt, dist, pc);
+    } else if (e.type === 'tidecaller') {
+      if (dist > e.range) move.copy(dir); else if (dist < 10) move.copy(dir).negate().multiplyScalar(0.6); else move.copy(side).multiplyScalar(0.5 * e.strafe);
+      if (e.act) move.multiplyScalar(0.3);
+      this.tideThink(e, dt, dist, pc);
+    } else if (e.type === 'rustmother') {
+      if (e.act?.kind === 'pounce') move.set(0, 0, 0);
+      else if (dist > e.range) move.copy(dir); else if (dist < 8) move.copy(dir).negate().multiplyScalar(0.7); else move.copy(side).multiplyScalar(0.8 * e.strafe);
+      this.rustThink(e, dt, dist, pc);
     } else {
       if (dist > e.range * 0.85) move.copy(dir);
       else if (dist < e.range * 0.4) move.copy(dir).negate();
@@ -668,6 +776,127 @@ export class Enemies {
     e.cd = rand(2.2, 3.4);
   }
 
+  // TIDECALLER: torrents from twin cannons, a stomp that floods the street, a sprinkler barrage;
+  // calls in soaker drones as it weakens
+  tideThink(e, dt, dist, pc) {
+    const P = G.player;
+    const frac = e.hp / e.maxHp;
+    if ((frac < 0.66 && e.summoned < 1) || (frac < 0.33 && e.summoned < 2)) {
+      e.summoned++;
+      for (let k = 0; k < 3; k++) this.spawn('soaker', e.pos.x + rand(-5, 5), e.pos.z + rand(-5, 5));
+      G.hud.toast('The Tidecaller calls in soakers!', 1.6);
+    }
+    if (e.act) {
+      const a = e.act;
+      a.t += dt;
+      if (a.kind === 'torrent') {
+        a.n = a.n ?? 0; a.next = a.next ?? 0.35;
+        if (a.t >= a.next && a.n < 16) {
+          const c = e.P.cannons[a.n % 2];
+          this.fireWater(e, c.localToWorld(new V3(0, 0, 1.4)));
+          a.n++; a.next += 0.07;
+        }
+        if (a.n >= 16) e.act = null;
+      } else if (a.kind === 'flood') {
+        e.P.rear = Math.sin(Math.PI * clamp(a.t / 0.75, 0, 1)) * 0.25;
+        if (a.t > 0.75) {
+          const c = new V3(e.pos.x, 0.3, e.pos.z);
+          G.fx.ring(c, 0x6ab8ff, 2, 14, 0.8, { intensity: 1.4 });
+          G.fx.water(c.clone().setY(1.5), 50, { x: 0, y: 6, z: 0 }, 8);
+          for (let k = 0; k < 9; k++) { const an = k / 9 * Math.PI * 2 + rand(-0.2, 0.2), r = rand(4, 11); G.world.addZone('puddle', e.pos.x + Math.cos(an) * r, e.pos.z + Math.sin(an) * r, rand(1.8, 2.8), 30); }
+          G.fx.shake(0.6);
+          G.audio.play('land'); G.audio.play('splash');
+          if (dist < 13 && P.pos.y < 1.2) { P.hurt(16, 'water'); P.vel.y = 7; P.onGround = false; }
+          e.P.rear = 0;
+          e.act = null;
+        }
+      } else if (a.kind === 'sprinkler') {
+        a.n = a.n ?? 0; a.next = a.next ?? 0.2;
+        e.P.crown.rotation.y += dt * 14;
+        if (a.t >= a.next && a.n < 14) {
+          const from = e.P.crown.localToWorld(new V3(0, 0.4, 0));
+          const at = new V3(P.pos.x + rand(-7, 7), 0, P.pos.z + rand(-7, 7));
+          this.fireWater(e, from, at);
+          a.n++; a.next += 0.1;
+        }
+        if (a.n >= 14) e.act = null;
+      }
+      return;
+    }
+    if (e.cd > 0) return;
+    const options = ['torrent', 'torrent', 'sprinkler'];
+    if (dist < 14) options.push('flood', 'flood');
+    const kind = pick(options);
+    e.act = { kind, t: 0 };
+    if (kind === 'flood') G.hud.toast('The Tidecaller rears up!', 0.8);
+    if (kind === 'torrent') G.audio.play('laserCharge', 0.2);
+    e.cd = rand(2.0, 3.2);
+  }
+
+  // RUSTMOTHER: lays broods of skitters, lobs oil, and pounces with a ground-shaking landing
+  rustThink(e, dt, dist, pc) {
+    const P = G.player;
+    e.broodT = (e.broodT ?? 6) - dt;
+    if (e.broodT <= 0) {
+      e.broodT = rand(9, 12);
+      const n = this.list.filter((o) => o.type === 'skitter').length;
+      const lay = Math.min(4, 10 - n);
+      if (lay > 0) {
+        const back = new V3(e.pos.x - Math.sin(e.yaw) * 2.5, 0, e.pos.z - Math.cos(e.yaw) * 2.5);
+        for (let k = 0; k < lay; k++) this.spawn('skitter', back.x + rand(-2, 2), back.z + rand(-2, 2));
+        G.fx.emit('norm', back.clone().setY(1), { add: false, count: 20, color: 0x0a0a0c, spread: 4, up: 3, life: [0.4, 0.8], size: [0.2, 0.4], grav: -15 });
+        G.hud.toast('The Rustmother lays a brood!', 1.4);
+      }
+    }
+    if (e.act) {
+      const a = e.act;
+      a.t += dt;
+      if (a.kind === 'oil') {
+        a.n = a.n ?? 0; a.next = a.next ?? 0.3;
+        if (a.t >= a.next && a.n < 5) {
+          const from = e.P.muzzle.getWorldPosition(new V3());
+          const at = new V3(P.pos.x + rand(-4, 4), 0, P.pos.z + rand(-4, 4));
+          this.fireOil(e, from, at);
+          a.n++; a.next += 0.16;
+        }
+        if (a.n >= 5) e.act = null;
+      } else if (a.kind === 'pounce') {
+        if (!a.jumped && a.t > 0.55) {
+          // leap toward where the player is now
+          a.jumped = true;
+          const T = 0.95;
+          const to = new V3(P.pos.x - e.pos.x, 0, P.pos.z - e.pos.z);
+          const d = to.length();
+          to.setLength(Math.max(0, d - 2.5)).divideScalar(T);
+          e.kv.set(to.x, 0.5 * 30 * T, to.z);
+          e.pos.y += 0.05;
+          G.audio.play('whoosh');
+        }
+        if (a.jumped && a.t > 0.62 && e.pos.y <= G.world.groundY(e.pos.x, e.pos.z, e.pos.y) + 0.05) {
+          const c = new V3(e.pos.x, 0.3, e.pos.z);
+          G.fx.ring(c, 0xffe0c0, 2, 12, 0.6, { intensity: 1.3 });
+          G.fx.dust(c, 30, 2.6);
+          G.fx.decal('crater', e.pos.x, e.pos.z, 7, 35);
+          G.fx.shake(0.8);
+          G.audio.play('land');
+          if (Math.hypot(P.pos.x - e.pos.x, P.pos.z - e.pos.z) < 7 && P.pos.y < 1.5) { P.hurt(22, 'explosion'); P.vel.y = 8; P.onGround = false; }
+          G.world.smash(e.pos, 4);
+          e.kv.set(0, 0, 0);
+          e.act = null;
+        }
+        if (a.t > 3) e.act = null;
+      }
+      return;
+    }
+    if (e.cd > 0) return;
+    const options = ['oil', 'oil'];
+    if (dist < 24 && dist > 5) options.push('pounce', 'pounce');
+    const kind = pick(options);
+    e.act = { kind, t: 0 };
+    if (kind === 'pounce') G.hud.toast('The Rustmother crouches to pounce!', 0.8);
+    e.cd = rand(1.8, 3.0);
+  }
+
   animate(e, dt, disabled) {
     const P = e.P, r = e.root;
     r.position.copy(e.pos);
@@ -676,8 +905,21 @@ export class Enemies {
     const s = Math.sin(e.phase);
     if (P.legs) {
       if (e.type === 'skitter') P.legs.forEach((L) => { L.rotation.y = Math.sin(e.phase * 2 + L.userData.row * 2 + (L.userData.s > 0 ? 0 : Math.PI)) * 0.5; });
-      else if (e.type === 'lancer' || e.type === 'boss') P.legs.forEach((L, i) => { L.rotation.x = Math.sin(e.phase * 0.7 + i * 1.6) * 0.18; });
+      else if (e.type === 'rustmother') P.legs.forEach((L) => { L.rotation.y = Math.sin(e.phase * 0.9 + L.userData.row * 1.7 + (L.userData.s > 0 ? 0 : Math.PI)) * 0.3; });
+      else if (e.type === 'lancer' || e.type === 'boss' || e.type === 'tidecaller') P.legs.forEach((L, i) => { L.rotation.x = Math.sin(e.phase * 0.7 + i * 1.6) * 0.18; });
       else { P.legs[0].rotation.x = s * 0.6; P.legs[1].rotation.x = -s * 0.6; }
+    }
+    if (e.type === 'tidecaller') {
+      P.crown.rotation.y += dt * 1.5;
+      P.water.position.y = 4.4 + Math.sin(e.t * 2.3) * 0.08;
+      P.water.scale.y = 0.4 + 0.6 * clamp(e.hp / e.maxHp, 0, 1);
+      P.water.position.y -= (1 - P.water.scale.y) * 0.5;
+    }
+    if (e.type === 'rustmother') {
+      const crouch = e.act?.kind === 'pounce' && !e.act.jumped ? clamp(e.act.t / 0.5, 0, 1) : 0;
+      e.body.position.y = -0.6 * crouch;
+      P.mandibles.forEach((m, i) => { m.rotation.y = (i ? 1 : -1) * (0.15 + Math.abs(Math.sin(e.t * 6)) * 0.25); });
+      P.sacs.forEach((sac, i) => sac.scale.setScalar(1 + Math.sin(e.t * 3 + i) * 0.06));
     }
     if (e.type === 'trooper') {
       const aiming = e.burst > 0 || e.cd < 0.5;
@@ -692,9 +934,16 @@ export class Enemies {
     if (e.type === 'lancer' && e.charge <= 0) P.cannon.rotation.x = 0;
     // statuses
     const lying = e.trip > 0 && !e.grabbed;
-    e.body.rotation.x = damp(e.body.rotation.x, lying ? -1.45 : (e.type === 'soaker' ? e.body.rotation.x : 0), 12, dt);
+    e.body.rotation.x = damp(e.body.rotation.x, lying ? -1.45 : (e.type === 'soaker' ? e.body.rotation.x : -(P.rear || 0)), 12, dt);
     if (e.grabbed) { e.body.rotation.z = Math.sin(e.t * 25) * 0.15; }
-    else if (e.type !== 'soaker') e.body.rotation.z = e.lifted > 0 ? Math.sin(e.t * 9) * 0.5 : damp(e.body.rotation.z, 0, 8, dt);
+    else if (e.topple > 0) {
+      // toppled by Earthbreaker: keeled over on its side, struggling
+      e.body.rotation.z = damp(e.body.rotation.z, 0.42 + Math.sin(e.t * 7) * 0.03, 6, dt);
+      e.body.position.y = damp(e.body.position.y, -e.height * 0.12, 6, dt);
+    } else if (e.type !== 'soaker') {
+      e.body.rotation.z = e.lifted > 0 ? Math.sin(e.t * 9) * 0.5 : damp(e.body.rotation.z, 0, 8, dt);
+      if (e.boss && e.type !== 'rustmother') e.body.position.y = damp(e.body.position.y, 0, 4, dt);
+    }
     if (e.thrown) { e.body.rotation.x += dt * 12; }
     P.tie.visible = e.tied > 0;
     if (P.tie.visible) {
@@ -710,7 +959,7 @@ export class Enemies {
     P.metal.emissiveIntensity = e.hitFlash > 0 ? 1.2 : 0;
     // health bar
     const hb = P.hb;
-    hb.visible = e.hp < e.maxHp || e.type === 'boss';
+    hb.visible = e.hp < e.maxHp || e.boss;
     if (hb.visible) {
       hb.position.set(0, e.flying ? 1.1 : e.height + 0.5, 0);
       hb.quaternion.copy(r.quaternion).invert().multiply(G.camera.quaternion);
@@ -731,17 +980,29 @@ class Waves {
     if (this.i >= WAVES.length) { this.state = 'done'; G.gameOver(true); return; }
     const w = WAVES[this.i];
     this.queue = [];
-    for (const k in w.list) for (let n = 0; n < w.list[k]; n++) this.queue.push(k);
+    const mult = G.diff?.count ?? 1;
+    for (const k in w.list) {
+      const n = isBossType(k) ? w.list[k] : Math.max(1, Math.round(w.list[k] * mult));
+      for (let q = 0; q < n; q++) this.queue.push(k);
+    }
     this.queue.sort(() => Math.random() - 0.5);
-    const bi = this.queue.indexOf('boss');
-    if (bi > 0) { this.queue.splice(bi, 1); this.queue.unshift('boss'); }
-    this.state = 'intro'; this.t = 3.2;
-    G.hud.banner(`WAVE ${this.i + 1}`, w.name, 3, w.list.boss ? '#ff4a8a' : '#ffffff');
-    G.audio.play('wave');
-    G.world.setRain(!!w.rain);
+    // the boss walks in first
+    const bi = this.queue.findIndex(isBossType);
+    if (bi > 0) this.queue.unshift(...this.queue.splice(bi, 1));
+    const boss = Object.keys(w.list).find(isBossType);
+    const lvl = LEVELS[w.level];
+    const firstOfLevel = this.i === 0 || WAVES[this.i - 1].level !== w.level;
+    this.state = 'intro'; this.t = firstOfLevel ? 4.4 : 3.2;
+    if (firstOfLevel) {
+      G.hud.banner(`LEVEL ${w.level + 1}`, lvl.name, 2.2, '#39ff7a');
+      setTimeout(() => G.hud.banner(`WAVE ${this.i + 1}`, w.name, 2.2, '#ffffff'), 2200);
+    } else G.hud.banner(boss ? 'BOSS' : `WAVE ${this.i + 1}`, w.name, 3, boss ? '#ff4a8a' : '#ffffff');
+    G.audio.play(boss ? 'bossRoar' : 'wave');
+    G.world.setRain(!!w.rain && !(G.ult?.rainHold > 0));
     if (w.rain) setTimeout(() => G.hud.toast('A storm rolls in…', 1.8), 1200);
-    if (w.hint) setTimeout(() => G.hud.toast(w.hint, 4.5), w.rain ? 3300 : 1600);
+    if (w.hint) setTimeout(() => G.hud.toast(w.hint, 4.5), w.rain ? 3300 : firstOfLevel ? 2600 : 1600);
   }
+  get raining() { return !!WAVES[Math.max(0, Math.min(this.i, WAVES.length - 1))]?.rain; }
   spawnOne() {
     const type = this.queue.shift();
     const pp = G.player.pos;
@@ -765,7 +1026,7 @@ class Waves {
         this.state = 'clear'; this.t = 6;
         const bonus = 500 * (this.i + 1);
         G.score += bonus;
-        if (this.i < WAVES.length - 1) G.hud.banner('WAVE CLEAR', `+${bonus} bonus`, 3, '#39ff7a');
+        if (this.i < WAVES.length - 1) G.hud.banner(WAVES[this.i + 1].level !== WAVES[this.i].level ? `LEVEL ${WAVES[this.i].level + 1} CLEAR` : 'WAVE CLEAR', `+${bonus} bonus`, 3, '#39ff7a');
         G.audio.play('pickup');
         if (G.player.form === 'boy') G.player.hp = G.player.maxHp;
         else G.player.boyHp = 100;
@@ -776,8 +1037,9 @@ class Waves {
     }
     const w = WAVES[Math.min(this.i, WAVES.length - 1)];
     const left = alive + this.queue.length;
-    const boss = this.en.list.find((e) => e.type === 'boss');
-    G.hud.setWave(`WAVE ${this.i + 1}/${WAVES.length} · ${w.name.toUpperCase()}`,
-      this.state === 'clear' ? 'Next wave incoming…' : boss ? `WARDEN ${Math.ceil(boss.hp / boss.maxHp * 100)}% · ${left - 1} others` : `${left} robot${left === 1 ? '' : 's'} left`);
+    const boss = this.en.list.find((e) => e.boss);
+    const inLevel = WAVES.filter((q) => q.level === w.level), k = inLevel.indexOf(w) + 1;
+    G.hud.setWave(`LEVEL ${w.level + 1} · ${LEVELS[w.level].name} · ${k}/${inLevel.length}`,
+      this.state === 'clear' ? 'Next wave incoming…' : boss ? `${boss.bossName} ${Math.ceil(boss.hp / boss.maxHp * 100)}% · ${left - 1} others` : `${w.name} · ${left} robot${left === 1 ? '' : 's'} left`);
   }
 }

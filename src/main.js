@@ -17,6 +17,8 @@ import { Enemies } from './enemies.js';
 import { Player, Crystals, FORMS } from './player.js';
 import { Watch } from './watch.js';
 import { Cutscene } from './cutscene.js';
+import { Ultimate } from './ultimate.js';
+import { DIFFS, loadDifficulty, saveDifficulty } from './difficulty.js';
 import { V3, clamp, damp, dirFromYaw } from './util.js';
 
 const canvas = document.getElementById('game');
@@ -88,6 +90,8 @@ G.enemies = new Enemies(scene);
 G.player = new Player(scene);
 G.watch = new Watch();
 G.cine = new Cutscene();
+G.ult = new Ultimate();
+G.diff = DIFFS[loadDifficulty()];
 Input.init(canvas);
 G.hud.setForm('Kid', FORMS.boy.color);
 G.hud.setAbilities([{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }]);
@@ -117,17 +121,29 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const grade = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(innerWidth, innerHeight) }, uCA: { value: 0.0012 }, uGrain: { value: 0.035 }, uVig: { value: 0.32 } },
+  // uDesat / uTint / uExpo / uRadial are driven by the ultimate cutscenes (frozen time goes
+  // grey-blue, the supernova darkens the sky, impacts kick a radial blur)
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uRes: { value: new THREE.Vector2(innerWidth, innerHeight) }, uCA: { value: 0.0012 }, uGrain: { value: 0.035 }, uVig: { value: 0.32 },
+    uDesat: { value: 0 }, uTint: { value: new THREE.Vector3(1, 1, 1) }, uExpo: { value: 1 }, uRadial: { value: 0 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uTime, uCA, uGrain, uVig; uniform vec2 uRes; varying vec2 vUv;
+    uniform sampler2D tDiffuse; uniform float uTime, uCA, uGrain, uVig, uDesat, uExpo, uRadial; uniform vec3 uTint; uniform vec2 uRes; varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+    vec3 samp(vec2 uv){
+      vec2 d = uv - 0.5; vec2 o = d * uCA * (0.4 + dot(d, d) * 4.0);
+      return vec3(texture2D(tDiffuse, uv + o).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - o).b);
+    }
     void main(){
       vec2 d = vUv - 0.5; float r2 = dot(d, d);
-      vec2 o = d * uCA * (0.4 + r2 * 4.0);
-      vec3 c = vec3(texture2D(tDiffuse, vUv + o).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv - o).b);
+      vec3 c = samp(vUv);
+      if (uRadial > 0.0005) {
+        vec3 acc = c;
+        for (int i = 1; i < 8; i++) acc += samp(vUv - d * uRadial * float(i) / 7.0);
+        c = acc / 8.0;
+      }
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       c = mix(vec3(l), c, 1.08);
+      c = mix(c, vec3(l), uDesat) * uTint * uExpo;
       c += vec3(0.012, 0.004, -0.006) * smoothstep(0.4, 1.0, l) - vec3(0.004, -0.002, -0.01) * (1.0 - smoothstep(0.0, 0.35, l));
       c = c * 0.985 + 0.012;
       c *= 1.0 - uVig * smoothstep(0.12, 0.75, r2 * 1.6);
@@ -162,6 +178,21 @@ addEventListener('resize', () => {
 // ------------------------------------------------------------------ flow
 const $ = (id) => document.getElementById(id);
 let hadLock = false;
+// difficulty slider on the title screen
+const diffIn = $('diff');
+function showDiff() {
+  const i = +diffIn.value, d = DIFFS[i];
+  G.diff = d;
+  $('diffName').textContent = d.name;
+  $('diffBlurb').textContent = d.blurb;
+  diffIn.style.setProperty('--pct', `${(i / (DIFFS.length - 1)) * 100}%`);
+  saveDifficulty(i);
+}
+diffIn.max = String(DIFFS.length - 1);
+diffIn.value = String(loadDifficulty());
+diffIn.addEventListener('input', showDiff);
+showDiff();
+
 function start() {
   Sfx.init();
   $('title').classList.add('hidden');
@@ -196,7 +227,7 @@ G.gameOver = (won) => {
   $('over').classList.remove('hidden');
   $('overTitle').textContent = won ? 'CITY SAVED' : 'GAME OVER';
   $('overTitle').style.color = won ? '#39ff7a' : '#ff4a4a';
-  $('overSub').textContent = won ? `The Warden is scrap. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1}. Score: ${G.score.toLocaleString()}`;
+  $('overSub').textContent = won ? `All three bosses are scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
   if (won) Sfx.play('victory');
 };
 $('restartBtn').addEventListener('click', () => location.reload());
@@ -290,7 +321,22 @@ function frame(now = performance.now()) {
     const dt = rdt * G.timeScale;
     G.time += dt;
     if (!G.over) G.watch.update(dt, rdt);
-    if (G.cine.active) {
+    if (G.ult.active) {
+      // ultimate cutscene: robots stop thinking but still get flung; time itself may slow or
+      // stop (Stopwatch freezes robots, particles and rain while the alien keeps moving)
+      G.ult.update(rdt);
+      const ws = G.ult.worldScale, fs = G.ult.fxScale;
+      // (skipped entirely while frozen: their emitters would pile up particles in place)
+      if (ws > 0) G.enemies.update(rdt * ws, { noAI: true });
+      G.crystals.update(rdt);
+      if (fs > 0) G.world.update(rdt * fs);
+      G.fx.update(rdt * fs);
+      G.hud.setScore(G.score);
+      G.hud.update(rdt);
+      Input.dx = Input.dy = 0;
+      updateCamera(rdt);
+      G.ult.camera(camera);
+    } else if (G.cine.active) {
       // transformation cutscene: robots and projectiles hold still, effects keep playing
       G.cine.update(rdt);
       G.crystals.update(rdt);
@@ -307,6 +353,7 @@ function frame(now = performance.now()) {
       G.crystals.update(dt);
       G.world.update(dt);
       G.fx.update(dt);
+      G.ult.tick(dt);
       G.hud.setScore(G.score);
       G.hud.update(rdt);
       updateCamera(rdt);
