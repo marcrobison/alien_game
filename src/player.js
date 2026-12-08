@@ -58,16 +58,16 @@ export class Crystals {
   }
   cage(e) {
     const pieces = [];
-    const n = e.type === 'boss' ? 8 : 6, rr = e.radius + 0.6;
+    const n = e.boss ? 8 : 6, rr = e.radius + 0.6;
     for (let k = 0; k < n; k++) {
       const a = (k / n) * Math.PI * 2;
       const x = e.pos.x + Math.cos(a) * rr, z = e.pos.z + Math.sin(a) * rr;
-      const p = this.pillar(x, z, { w: 0.5, h: e.height + 1.2, life: e.type === 'boss' ? 2.5 : 7, hp: 999, solid: false, tilt: { x: Math.sin(a) * 0.3, z: -Math.cos(a) * 0.3 }, delay: k * 0.03 });
+      const p = this.pillar(x, z, { w: 0.5, h: e.height + 1.2, life: e.boss ? 2.5 : 7, hp: 999, solid: false, tilt: { x: Math.sin(a) * 0.3, z: -Math.cos(a) * 0.3 }, delay: k * 0.03 });
       p.mesh.position.y = e.pos.y;
       p.baseY = e.pos.y;
       pieces.push(p);
     }
-    const cage = { pieces, enemy: e, life: e.type === 'boss' ? 2.5 : 7 };
+    const cage = { pieces, enemy: e, life: e.boss ? 2.5 : 7 };
     e.caged = cage;
     pieces.forEach((p) => (p.cage = cage));
     G.audio.play('crystal');
@@ -88,6 +88,7 @@ export class Crystals {
     return null;
   }
   damage(c, amt) {
+    if (c.absorb) { c.absorb(amt); return; } // Prism Cathedral spires drink hits instead of cracking
     c.hp -= amt;
     G.fx.emit('add', new V3(c.x, rand(0.5, c.h), c.z), { count: 6, color: 0x7dffb0, spread: 4, life: [0.2, 0.4], size: [0.08, 0.16], intensity: 2 });
     if (c.hp <= 0) this.shatter(c);
@@ -250,7 +251,8 @@ export class Player {
 
   // ------------------------------------------------------------------ damage
   hurt(dmg, type, o = {}) {
-    if (G.over || this.invuln > 0) return 'immune';
+    if (G.over || this.invuln > 0 || G.ult?.active) return 'immune';
+    dmg *= G.diff?.dmg ?? 1;
     const f = this.form;
     let mult = 1;
     if (f === 'boy') mult = 0.75;
@@ -291,6 +293,7 @@ export class Player {
     const d = dmg * mult;
     this.hp -= d;
     this.lastHurt = 0;
+    G.ult?.gain(d / 2); // taking hits while transformed charges the ultimate too
     G.hud.hurt(d);
     if (d > 2) G.audio.play('hurt', 0.12);
     if (this.hp <= 0) {
@@ -428,6 +431,8 @@ export class Player {
     }
 
     // ---- form abilities
+    if (canAct && Input.hit('KeyR')) G.ult.tryStart();
+    if (G.ult.active) return; // the ultimate's cutscene takes over from here
     if (canAct) this.abilities(dt);
     else { this.raying = false; this.rayMesh.visible = false; this.prism = false; }
 
@@ -883,7 +888,7 @@ export class Player {
           else {
             const front = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
             const car = G.world.nearestCar(front, 3.2);
-            const en = E.nearest(front, 3.4, (e) => e.type !== 'boss' && !e.flying);
+            const en = E.nearest(front, 3.4, (e) => !e.boss && !e.flying);
             if (en && (!car || en.pos.distanceTo(front) < Math.hypot(car.pos.x - front.x, car.pos.z - front.z))) {
               this.held = { kind: 'enemy', ref: en };
               en.grabbed = true; en.caged = null;
@@ -938,7 +943,7 @@ export class Player {
         }
         if (Input.hit('KeyE') && this.ready('tie') && !this.vortex) {
           let t = this.aim.target;
-          if (!t || t.pos.distanceTo(this.pos) > 25 || t.type === 'boss') t = E.nearest(this.pos, 16, (e) => e.type !== 'boss' && !e.flying && !e.tied);
+          if (!t || t.pos.distanceTo(this.pos) > 25 || t.boss) t = E.nearest(this.pos, 16, (e) => !e.boss && !e.flying && !e.tied);
           if (t) {
             this.cool('tie');
             const from = this.pos.clone();

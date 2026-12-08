@@ -492,6 +492,29 @@ export function buildCinderskull() {
         }
         head.rotation.x = 0.35 * g - 0.5 * rr;
       }
+      // SUPERNOVA (st.ult = seconds in): hunched drawing the heat in, rides the flame pillar up
+      // with arms swept back, curls into a ball inside the star, flings himself wide as it
+      // detonates, then drops into a three-point landing
+      if (st.ult != null) {
+        const u = st.ult;
+        const gather = ss(0, 0.5, u) * (1 - ss(0.85, 1.0, u));
+        const rise = ss(0.9, 1.2, u) * (1 - ss(2.1, 2.3, u));
+        const curl = ss(2.15, 2.6, u) * (1 - ss(3.05, 3.15, u));
+        const blast = ss(3.1, 3.2, u) * (1 - ss(3.5, 3.9, u));
+        const land = ss(3.85, 3.97, u) * (1 - ss(4.3, 4.85, u));
+        torso.rotation.x += 0.45 * gather + 0.75 * curl - 0.3 * blast + 0.5 * land;
+        hips.position.y += -0.1 * gather - 0.35 * land;
+        head.rotation.x = 0.4 * gather + 0.5 * curl - 0.45 * blast + 0.2 * land;
+        for (let i = 0; i < 2; i++) {
+          const out = i ? -1 : 1;
+          arms[i].A.rotation.x += -0.9 * gather + 0.45 * rise - 1.6 * curl - 0.3 * blast + (i ? 0.9 : 0.2) * land;
+          arms[i].A.rotation.z += -out * 0.3 * gather + out * 0.55 * rise + out * 0.15 * curl + out * 1.5 * blast + out * (i ? 0.25 : 0.7) * land;
+          arms[i].E.rotation.x += -1.2 * gather - 0.2 * rise - 1.4 * curl;
+        }
+        legs[0].rotation.x += -0.15 * rise - 1.3 * curl + 0.25 * blast - 0.9 * land;
+        legs[1].rotation.x += 0.1 * rise - 1.1 * curl - 0.25 * blast + 0.6 * land;
+        if (blast > 0.5) r.roar = 1;
+      } else if (st.intro == null) head.rotation.x = 0;
       // flame head: calm = low pilot light; angry = tall & bright
       const flare = clamp(st.flare, 0, 1) * (1 - soak * 0.7);
       const base = 0.45 + flare * 1.05;
@@ -675,6 +698,37 @@ export function buildQuadbrute() {
           }
         });
       }
+      // EARTHBREAKER (st.ult = seconds in): squats with all four arms up, launches with knees
+      // tucked, clasps all four fists high overhead at the top of the leap, then lands in a deep
+      // crouch with his fists driven into the street
+      if (st.ult != null) {
+        const u = st.ult;
+        const wind = ss(0, 0.4, u) * (1 - ss(0.75, 0.85, u));
+        const leap = ss(0.8, 0.95, u) * (1 - ss(1.85, 2.0, u));
+        const apex = ss(1.85, 2.05, u) * (1 - ss(2.45, 2.55, u));
+        const smash = ss(2.5, 2.56, u) * (1 - ss(3.6, 4.5, u));
+        hips.position.y += -0.5 * wind - 0.75 * smash + 0.1 * apex;
+        torso.rotation.x += 0.2 * wind + 0.35 * leap - 0.25 * apex + 0.75 * smash;
+        head.rotation.x = -0.3 * wind + 0.2 * leap - 0.35 * apex + 0.4 * smash;
+        legs[0].rotation.x += -0.6 * wind - 1.0 * leap - 0.3 * apex - 0.9 * smash;
+        legs[1].rotation.x += -0.6 * wind - 0.6 * leap - 0.2 * apex + 0.45 * smash;
+        arms.forEach((a, i) => {
+          const up = i < 2;
+          a.A.rotation.x += (up ? -2.6 : -1.9) * wind + 0.6 * leap;
+          a.A.rotation.z += a.s * (up ? 0.3 : 0.6) * wind + a.s * 0.6 * leap;
+          a.E.rotation.x += -0.4 * wind;
+          if (apex > 0) {
+            a.A.rotation.x = lerp(a.A.rotation.x, up ? -2.95 : -2.55, apex);
+            a.A.rotation.z = lerp(a.A.rotation.z, -a.s * (up ? 0.28 : 0.1), apex);
+            a.E.rotation.x = lerp(a.E.rotation.x, -0.3, apex);
+          }
+          if (smash > 0) {
+            a.A.rotation.x = lerp(a.A.rotation.x, up ? -0.95 : -0.7, smash);
+            a.A.rotation.z = lerp(a.A.rotation.z, a.s * (up ? 0.35 : 0.65), smash);
+            a.E.rotation.x = lerp(a.E.rotation.x, -0.2, smash);
+          }
+        });
+      } else if (st.intro == null) head.rotation.x = 0;
     },
   };
 }
@@ -815,6 +869,24 @@ export function buildVelocirazor() {
         arms[0].rotation.x += 0.8 * g - 0.9 * rr; arms[0].rotation.z += 0.7 * rr;
         arms[1].rotation.x += 0.8 * g - 0.9 * rr; arms[1].rotation.z -= 0.7 * rr;
         tail.forEach((seg, k) => { seg.rotation.y += Math.sin(u * 14 - k * 0.8) * 0.35 * rr; seg.rotation.x -= 0.12 * rr; });
+        r.visor = v;
+        visor.rotation.x = -1.1 * (1 - v);
+        visor.position.y = 0.12 + (1 - v) * 0.03;
+      }
+      // STOPWATCH (st.ult = seconds in): coils low and still as the visor snaps down, then the
+      // blur (st.speed drives the sprint), then a wide-armed skid to a stop as time resumes
+      if (st.ult != null) {
+        const u = st.ult;
+        const crouch = ss(0, 0.35, u) * (1 - ss(0.75, 0.85, u));
+        const skid = ss(2.8, 2.9, u) * (1 - ss(3.6, 4.1, u));
+        hips.position.y -= 0.12 * crouch + 0.1 * skid;
+        torso.rotation.x += 0.35 * crouch - 0.25 * skid;
+        for (const l of legs) { l.L.rotation.x += -0.5 * crouch - 0.3 * skid; l.K.rotation.x += 0.9 * crouch + 0.5 * skid; }
+        arms[0].rotation.x += 0.6 * crouch - 0.4 * skid; arms[0].rotation.z += 0.9 * skid;
+        arms[1].rotation.x += 0.6 * crouch - 0.4 * skid; arms[1].rotation.z -= 0.9 * skid;
+        neck.rotation.y *= 1 - Math.max(crouch, skid);
+        tail.forEach((seg, k) => { seg.rotation.y += Math.sin(u * 12 - k * 0.8) * 0.3 * skid; });
+        const v = ss(0.2, 0.32, u) * (1 - ss(3.5, 3.7, u));
         r.visor = v;
         visor.rotation.x = -1.1 * (1 - v);
         visor.position.y = 0.12 + (1 - v) * 0.03;
@@ -1012,6 +1084,27 @@ export function buildShardjaw() {
         for (const c of crest) c.scale.setScalar(1 + 0.5 * rr);
         bladeT = Math.max(bladeT, rr);
       }
+      // PRISM CATHEDRAL (st.ult = seconds in): gauntlets raised high, driven down into the
+      // street, then reaching up to the prism and flung wide as the lattice fires
+      if (st.ult != null) {
+        const u = st.ult;
+        const raise = ss(0, 0.6, u) * (1 - ss(0.82, 0.95, u));
+        const kneel = ss(0.88, 0.97, u) * (1 - ss(2.0, 2.4, u));
+        const reach = ss(2.2, 2.6, u) * (1 - ss(3.0, 3.1, u));
+        const wide = ss(2.98, 3.08, u) * (1 - ss(4.0, 4.8, u));
+        hips.position.y -= 0.42 * kneel;
+        torso.rotation.x += -0.15 * raise + 0.6 * kneel - 0.25 * reach - 0.15 * wide;
+        head.rotation.x = -0.35 * raise + 0.3 * kneel - 0.6 * reach - 0.2 * wide;
+        legs[0].rotation.x += -1.1 * kneel; legs[1].rotation.x += 0.5 * kneel;
+        for (const a of arms) {
+          a.A.rotation.x += -2.8 * raise - 0.6 * kneel - 2.6 * reach - 0.3 * wide;
+          a.A.rotation.z += -a.s * 0.2 * raise + a.s * 0.25 * reach + a.s * 1.4 * wide;
+          a.E.rotation.x += -0.3 * raise - 0.2 * kneel;
+        }
+        const flare = Math.max(reach, wide);
+        for (const c of crest) c.scale.setScalar(1 + 0.6 * flare);
+        introGlow = Math.max(introGlow, 0.4 * kneel + 0.9 * flare + 0.4 * raise);
+      } else if (st.intro == null) { head.rotation.x = 0; for (const c of crest) c.scale.setScalar(1); }
       blade.visible = bladeT > 0.02; blade.scale.y = lerp(blade.scale.y, bladeT * 4, 1 - Math.exp(-dt * 20));
       hammer.visible = hamT > 0 || hammer.scale.x > 0.02;
       hammer.scale.setScalar(lerp(hammer.scale.x, hamT, 1 - Math.exp(-dt * (hamT ? 18 : 8))));

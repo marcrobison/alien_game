@@ -15,6 +15,7 @@ export class Projectiles {
       fireball: new THREE.SphereGeometry(0.34, 14, 10),
       shard: new THREE.OctahedronGeometry(0.16, 0).scale(0.7, 0.7, 3),
       missile: new THREE.ConeGeometry(0.18, 0.8, 8).rotateX(Math.PI / 2),
+      oil: new THREE.SphereGeometry(0.34, 12, 8),
     };
     this.mat = {
       bullet: new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2.2, 0.6) }),
@@ -23,6 +24,7 @@ export class Projectiles {
       fireball: new THREE.MeshBasicMaterial({ color: new THREE.Color(3.2, 1.7, 0.4) }),
       shard: new THREE.MeshStandardMaterial({ color: 0x3fff8a, emissive: 0x1aa050, emissiveIntensity: 1.6, roughness: 0.05, flatShading: true, transparent: true, opacity: 0.9 }),
       missile: new THREE.MeshStandardMaterial({ color: 0x3a3c44, metalness: 0.7, roughness: 0.3, emissive: 0xff2d8a, emissiveIntensity: 0.6 }),
+      oil: new THREE.MeshPhysicalMaterial({ color: 0x0a0a0c, metalness: 0.9, roughness: 0.15, clearcoat: 1, iridescence: 0.6, iridescenceIOR: 1.4 }),
     };
   }
 
@@ -36,9 +38,9 @@ export class Projectiles {
     }
     const p = {
       type, mesh, pos: pos.clone(), vel: vel.clone(), owner: o.owner || 'enemy', dmg: o.dmg ?? 6,
-      r: { bullet: 0.2, water: 0.3, fireball: 0.4, shard: 0.25, missile: 0.35, car: 1.6, ricochet: 0.2 }[type],
-      grav: { water: -9, car: -22 }[type] || 0, life: o.life ?? 4, car: o.car, spin: new V3(rand(-3, 3), rand(-2, 2), rand(-3, 3)),
-      source: o.source, dmgType: { bullet: 'bullet', water: 'water', missile: 'explosion' }[type] || 'bullet',
+      r: { bullet: 0.2, water: 0.3, fireball: 0.4, shard: 0.25, missile: 0.35, car: 1.6, ricochet: 0.2, oil: 0.35 }[type],
+      grav: { water: -9, car: -22, oil: -9 }[type] || 0, life: o.life ?? 4, car: o.car, spin: new V3(rand(-3, 3), rand(-2, 2), rand(-3, 3)),
+      source: o.source, dmgType: { bullet: 'bullet', water: 'water', missile: 'explosion', oil: 'explosion' }[type] || 'bullet',
     };
     mesh.position.copy(p.pos);
     this.list.push(p);
@@ -79,6 +81,11 @@ export class Projectiles {
       case 'water':
         fx.water(pos, 10, null, 3);
         if (pos.y < 0.8) W.addZone('puddle', pos.x, pos.z, 1.5, 18);
+        G.audio.play('splash', 0.12);
+        break;
+      case 'oil':
+        fx.emit('norm', pos, { add: false, count: 14, color: 0x0a0a0c, spread: 4, up: 2, life: [0.4, 0.8], size: [0.15, 0.3], grav: -16, alpha: 0.9 });
+        W.addZone('oil', pos.x, pos.z, 2.2, 30);
         G.audio.play('splash', 0.12);
         break;
       case 'missile':
@@ -132,7 +139,7 @@ export class Projectiles {
       p.pos.addScaledVector(p.vel, sdt);
       p.mesh.position.copy(p.pos);
       if (p.type === 'car') { p.mesh.rotation.x += p.spin.x * sdt; p.mesh.rotation.z += p.spin.z * sdt; }
-      else if (p.type !== 'water' && p.type !== 'fireball') p.mesh.quaternion.setFromUnitVectors(FWD, _v2.copy(p.vel).normalize());
+      else if (p.type !== 'water' && p.type !== 'fireball' && p.type !== 'oil') p.mesh.quaternion.setFromUnitVectors(FWD, _v2.copy(p.vel).normalize());
       if (p.type === 'fireball') {
         G.fx.emit('add', p.pos, { count: 2, color: 0xff7020, spread: 0.6, life: [0.15, 0.35], size: [0.3 * p.mesh.scale.x, 0.5 * p.mesh.scale.x], grow: 0.4, intensity: 2.4, colorVar: 0.4 });
         if (Math.random() < 0.3) G.fx.smoke(p.pos, 1, 0x3a3634, 0.5);
@@ -148,7 +155,7 @@ export class Projectiles {
         if (cr) {
           G.crystals.damage(cr, p.type === 'missile' ? 30 : p.dmg * 1.2);
           G.fx.emit('add', p.pos, { count: 6, color: 0x7dffb0, spread: 4, life: [0.2, 0.4], size: [0.08, 0.15], intensity: 2 });
-          if (p.type === 'water' || p.type === 'missile') this.impact(p);
+          if (p.type === 'water' || p.type === 'missile' || p.type === 'oil') this.impact(p);
           dead = true;
         } else {
           const dx = p.pos.x - P.pos.x, dz = p.pos.z - P.pos.z;
