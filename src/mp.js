@@ -38,8 +38,8 @@ const SPAWN_VS = [[0, 22], [0, -22], [22, 0], [-22, 0]];
 // own sparks) isn't recorded twice: only the outermost call is.
 const CAPTURE = {
   fx: ['emit', 'sparks', 'smoke', 'fire', 'water', 'steam', 'dust', 'debris', 'explosion', 'decal', 'ring', 'beam', 'burst', 'light'],
-  world: ['heatArea', 'heatBarrier', 'smash', 'hitHydrants', 'wind', 'blast', 'vortex', 'glassShatter', 'uproot', 'leafBurst', 'fell', 'splinter', 'addZone', 'igniteCar', 'wreckCar'],
-  crystals: ['wall', 'cage', 'spikes'],
+  world: ['heatArea', 'heatBarrier', 'smash', 'hitHydrants', 'wind', 'blast', 'vortex', 'glassShatter', 'uproot', 'leafBurst', 'fell', 'splinter', 'addZone', 'igniteCar', 'wreckCar', 'evaporate'],
+  crystals: ['wall', 'cage', 'spikes', 'pillar'],
   audio: ['play'],
   proj: ['spawn'],
   enemies: ['addSonic', 'dropOrb'],
@@ -277,6 +277,7 @@ class Remote {
   }
 
   update(dt) {
+    G.ult.spectate(this, dt);
     if (!this.seen) return;
     this.age += dt;
     const want = _v.copy(this.np).addScaledVector(this.nv, Math.min(this.age, 0.15));
@@ -329,6 +330,7 @@ class Remote {
   }
 
   dispose() {
+    G.ult.unspectate(this);
     this.hold(null);
     for (const k in this.models) G.scene.remove(this.models[k].root);
     if (this.rayM) G.scene.remove(this.rayM);
@@ -448,6 +450,7 @@ export class Multiplayer {
     const prev = o.silent && !k && !o.stun && !o.trip && this.hits.find((h) => h.id === e.id && h.s && !h.k && !h.st && !h.tr);
     if (prev) { prev.a += amt; prev.b = Math.max(prev.b, o.burn || 0); }
     else this.hits.push({ id: e.id, a: amt, k, st: o.stun || 0, tr: o.trip || 0, b: o.burn || 0, s: o.silent ? 1 : 0, m: G.combo?.mult ?? 1 });
+    if (!o.noCharge) G.ult?.gain(Math.min(amt, e.hp) / 12);
     if (!o.silent) G.combo?.hit();
     e.hitFlash = 0.1;
     return true;
@@ -458,6 +461,7 @@ export class Multiplayer {
     let h = this.hurts.get(e.rival);
     if (!h) this.hurts.set(e.rival, (h = { d: 0, k: new V3() }));
     h.d += amt * PVP;
+    if (!o.noCharge) G.ult?.gain(Math.min(amt * PVP, r.hp) / 12);
     if (o.knock?.isVector3) h.k.add(o.knock);
     if (!o.silent) { G.combo?.hit(); r.flash = 0.12; }
   }
@@ -508,7 +512,12 @@ export class Multiplayer {
     }
     if (!G.over) {
       if (P.down) this.tickDown(dt);
-      else this.as(this.pfx, () => { G.watch.update(dt, rdt); P.update(dt); });
+      else {
+        this.as(this.pfx, () => {
+          if (G.ult.active) G.ult.update(rdt);
+          else { G.watch.update(dt, rdt); P.update(dt); G.ult.tick(dt); }
+        });
+      }
     }
     if (this.coop && this.host) {
       this.as(this.efx, () => { this.hostHolds(dt); G.enemies.update(dt); });
@@ -602,6 +611,7 @@ export class Multiplayer {
         case 'hurt': this.takeHurt(from, d); break;
         case 'launch': if (!G.me.down) { G.me.vel.y = Math.max(G.me.vel.y, +d.vy || 0); G.me.onGround = false; } break;
         case 'orb': G.enemies.takeOrb(d.id); break;
+        case 'ultgo': if (r) G.hud.toast(`${r.name} unleashed ${String(d.n).slice(0, 24)}!`, 2.2); break;
         case 'say': if (d.fn === 'banner' || d.fn === 'toast') G.hud[d.fn](...(d.a || [])); break;
         case 'heal': this.heal(); break;
         case 'ko': this.addKo(d.v, d.by); break;
@@ -667,6 +677,8 @@ export class Multiplayer {
   }
 
   // ------------------------------------------------------------------ shared events
+  // this player started an ultimate: tell the others
+  ultGo(name) { this.send('all', { k: 'ultgo', n: String(name).slice(0, 24) }); }
   say(fn, a) { if (this.coop && this.host) this.send('all', { k: 'say', fn, a }); }
   healAll() { if (this.coop && this.host) this.send('all', { k: 'heal' }); }
   heal() { if (!G.me.down) { if (G.me.form === 'boy') G.me.hp = G.me.maxHp; else G.me.boyHp = 100; } }

@@ -872,6 +872,24 @@ export class World {
   }
 
   // Radial blast (thunderclap): papers fly outward, grass flattens away from centre.
+  // a burst of heat (Supernova): puddles flash to steam, oil slicks catch fire, bursting
+  // hydrants are boiled dry
+  evaporate(g, r) {
+    for (const z of this.zones) {
+      if (z.type !== 'puddle' || Math.hypot(z.x - g.x, z.z - g.z) > r) continue;
+      z.life = 0; z.decal.life = Math.min(z.decal.life, 0.6);
+      G.fx.steam(new V3(z.x, 0.3, z.z), 6);
+    }
+    for (const z of this.zones) {
+      if (z.type !== 'oil' || z.life <= 0 || Math.hypot(z.x - g.x, z.z - g.z) > r) continue;
+      z.life = 0; z.decal.life = Math.min(z.decal.life, 0.6);
+      this.addFire(new V3(z.x, 0.2, z.z), 1, Math.max(1.4, z.r || 1.6), null).burnOut = rand(7, 10);
+    }
+    for (const h of this.hydrants) {
+      if (h.burst > 0 && Math.hypot(h.pos.x - g.x, h.pos.z - g.z) < r) { h.burst = 0; G.fx.steam(new V3(h.pos.x, 1, h.pos.z), 10); }
+    }
+  }
+
   blast(c, r, strength) {
     const P = this.papers;
     for (let i = 0; i < P.N; i++) {

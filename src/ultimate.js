@@ -35,24 +35,36 @@ const flatDist = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const alive = (maxD, from) => G.enemies.list.filter((e) => !e.dead && flatDist(e.pos, from) < maxD);
 
 // ------------------------------------------------------------------ shared props
-let SUN = null;
-function sun() {
-  if (SUN) return SUN;
+// The props' lights exist from load on (Ultimate.warm), one each, shared by whoever's ultimate is
+// showing: adding a light to the scene mid-game makes three.js recompile every material in the
+// city, which froze the first Supernova for seconds.
+let SUN_LIGHT = null, PRISM_LIGHT = null;
+function lights() {
+  if (SUN_LIGHT) return;
+  SUN_LIGHT = new THREE.PointLight(0xff9a40, 0, 90, 1.4);
+  PRISM_LIGHT = new THREE.PointLight(0x39ff7a, 0, 60, 1.4);
+  G.scene.add(SUN_LIGHT, PRISM_LIGHT);
+}
+// the meshes: one set per player whose ultimate is showing ('me', or a remote player's id in
+// multiplayer); every set shares its materials' shaders, so a new one compiles nothing
+const SUNS = new Map();
+function sun(key = 'me') {
+  if (SUNS.has(key)) return SUNS.get(key);
   const g = new THREE.Group();
   const core = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(5, 3, 1.2) }));
   const shell = new THREE.Mesh(new THREE.SphereGeometry(1.35, 32, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 0.7, 0.12), transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }));
   const corona = new THREE.Mesh(new THREE.SphereGeometry(1.9, 32, 20), new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 0.35, 0.05), transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.BackSide }));
   g.add(core, shell, corona);
-  const light = new THREE.PointLight(0xff9a40, 0, 90, 1.4);
-  g.add(light);
   g.visible = false;
   G.scene.add(g);
-  SUN = { g, core, shell, corona, light };
-  return SUN;
+  lights();
+  const S = { g, core, shell, corona, light: SUN_LIGHT };
+  SUNS.set(key, S);
+  return S;
 }
-let PRISM = null;
-function prism() {
-  if (PRISM) return PRISM;
+const PRISMS = new Map();
+function prism(key = 'me') {
+  if (PRISMS.has(key)) return PRISMS.get(key);
   const mat = G.crystals.mat.clone();
   mat.emissive.set(0x1aff7a); mat.emissiveIntensity = 1.2;
   const m = new THREE.Mesh(new THREE.OctahedronGeometry(1, 0), mat);
@@ -61,12 +73,17 @@ function prism() {
   halo.rotation.x = Math.PI / 2;
   const g = new THREE.Group();
   g.add(m, halo);
-  const light = new THREE.PointLight(0x39ff7a, 0, 60, 1.4);
-  g.add(light);
   g.visible = false;
   G.scene.add(g);
-  PRISM = { g, m, halo, mat, light };
-  return PRISM;
+  lights();
+  const R = { g, m, halo, mat, light: PRISM_LIGHT };
+  PRISMS.set(key, R);
+  return R;
+}
+// where the Prism Cathedral's prism hangs over a spot: as high as the sky allows
+function prismAt(B) {
+  const room = G.world.raycast(_a.copy(B).setY(B.y + 2.5), UP, 16) + 2.5;
+  return B.clone().setY(B.y + clamp(room - 2, 7, 13));
 }
 // Velocirazor's afterimages: frozen copies of the model in a see-through blue
 const ghostMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.8, 2.4), transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false });
@@ -116,8 +133,8 @@ const ULTS = {
         G.fx.shake(0.8); G.audio.play('land');
       }],
     ],
-    tick(u, P, c, dt, skipped) {
-      const S = sun(), cc = P.center(_a);
+    props(u, P, c, dt, S = sun()) {
+      const cc = P.center(_a);
       // the sun: forms around him, then blows out to a huge fading shell
       const grow = ss(2.15, 3.0, u), blow = lin(3.1, 3.5, u);
       S.g.visible = u > 2.15 && u < 3.5;
@@ -131,8 +148,14 @@ const ULTS = {
         S.corona.material.opacity = 0.22 * (1 - blow);
         S.core.visible = blow < 0.5;
       }
+      S.light.position.copy(cc);
       S.light.intensity = 220 * grow * (1 - blow);
+    },
+    hide(key) { const S = SUNS.get(key); if (S) { S.g.visible = false; S.light.intensity = 0; } },
+    tick(u, P, c, dt, skipped) {
+      this.props(u, P, c, dt);
       if (skipped) return;
+      const cc = P.center(_a);
       if (u < 0.9) {
         // embers drawn in from all around
         for (let i = 0; i < 4; i++) {
@@ -361,8 +384,7 @@ const ULTS = {
     name: 'PRISM CATHEDRAL', tag: 'Ultimate · Every beam is mine', len: 5.0, title: [3.15, 4.75],
     setup(c) {
       const B = c.base;
-      const room = G.world.raycast(_a.copy(B).setY(B.y + 2.5), UP, 16) + 2.5;
-      c.prismPos = B.clone().setY(B.y + clamp(room - 2, 7, 13));
+      c.prismPos = prismAt(B);
       c.spires = [];
       c.stored = 0;
       c.beats = [];
@@ -398,8 +420,7 @@ const ULTS = {
       [3.35, (P, c) => lattice(P, c, 30, 0.14, false)],
       [3.7, (P, c) => lattice(P, c, 30, 0.14, false)],
     ],
-    tick(u, P, c, dt, skipped) {
-      const R = prism();
+    props(u, P, c, dt, R = prism()) {
       const k = ss(2.2, 2.8, u);
       R.g.visible = k > 0.01;
       R.g.position.copy(c.prismPos).addScaledVector(UP, Math.sin(u * 2) * 0.15);
@@ -407,8 +428,14 @@ const ULTS = {
       R.m.rotation.y += dt * (1 + 3 * k);
       R.halo.rotation.z += dt * 2;
       R.mat.emissiveIntensity = 1.2 + 2.5 * ss(2.6, 3.0, u) * (1 - ss(3.0, 4.0, u));
+      R.light.position.copy(R.g.position);
       R.light.intensity = 120 * k;
+    },
+    hide(key) { const R = PRISMS.get(key); if (R) { R.g.visible = false; R.light.intensity = 0; } },
+    tick(u, P, c, dt, skipped) {
+      this.props(u, P, c, dt);
       if (skipped) return;
+      const k = ss(2.2, 2.8, u);
       if (u > 2.2 && u < 3.0) {
         // the spires pour their light up into the prism
         for (const s of c.spires) G.fx.beam(_a.set(s.x, s.h * 0.92, s.z), c.prismPos, 0x7affb0, 0.06 + 0.1 * k, 0.06, 2.5);
@@ -491,19 +518,8 @@ function supernova(P, c) {
     if (e.type === 'soaker' && d < 45) E.damage(e, 999, { noCharge: true });
     else if (e.type === 'tidecaller' && d < 34) E.damage(e, 260, { burn: 6, noCharge: true });
   }
-  // every drop of water nearby flashes to steam
-  for (const z of W.zones) {
-    if (z.type !== 'puddle' || Math.hypot(z.x - g.x, z.z - g.z) > 42) continue;
-    z.life = 0; z.decal.life = Math.min(z.decal.life, 0.6);
-    G.fx.steam(new V3(z.x, 0.3, z.z), 6);
-  }
-  // ...and every oil slick goes up in flames
-  for (const z of W.zones) {
-    if (z.type !== 'oil' || z.life <= 0 || Math.hypot(z.x - g.x, z.z - g.z) > 42) continue;
-    z.life = 0; z.decal.life = Math.min(z.decal.life, 0.6);
-    W.addFire(new V3(z.x, 0.2, z.z), 1, Math.max(1.4, z.r || 1.6), null).burnOut = rand(7, 10);
-  }
-  for (const h of W.hydrants) if (h.burst > 0 && flatDist(h.pos, g) < 42) { h.burst = 0; G.fx.steam(new V3(h.pos.x, 1, h.pos.z), 10); }
+  // every drop of water nearby flashes to steam, every oil slick goes up in flames
+  W.evaporate(g, 42);
   P.soak = 0;
   G.ult.holdRain(25);
   W.heatArea(g, 22, 1);
@@ -538,7 +554,7 @@ function earthbreak(P, c) {
   c.cracks.sort((a, b) => a.t - b.t);
   E.aoe(_a.copy(T).setY(T.y + 1), 13, 170, { knock: 22, up: 18, stun: 2.5, noCharge: true });
   for (const e of E.list.slice()) {
-    if (e.dead || !e.boss || flatDist(e.pos, T) > 18) continue;
+    if (e.dead || !e.boss || e.rival != null || flatDist(e.pos, T) > 18) continue;
     E.damage(e, 420, { noCharge: true });
     if (e.dead) continue;
     e.topple = 6; e.stun = Math.max(e.stun, 6); e.act = null;
@@ -560,7 +576,7 @@ function stopwatchResume(P, c) {
     const tc = E.center(t, new V3());
     const from = c.pts[i];
     const away = new V3(t.pos.x - from.x, 0, t.pos.z - from.z).normalize().multiplyScalar(10).setY(7);
-    const dmg = t.boss ? 360 : t.flying || t.type === 'skitter' ? 999 : 160;
+    const dmg = t.rival != null ? 160 : t.boss ? 360 : t.flying || t.type === 'skitter' ? 999 : 160;
     G.fx.sparks(tc, 0xbfe4ff, 20, 10);
     G.fx.ring(tc, 0x8ac8ff, 0.4, t.radius + 2, 0.35, { vertical: true, lookAt: G.camera.position, intensity: 1.8 });
     E.damage(t, dmg, { knock: away, stun: 2.5, noCharge: true });
@@ -608,13 +624,25 @@ export class Ultimate {
     this.camPos = new V3(); this.look = new V3();
   }
 
+  // at load, once every other light is in the scene: add the props' lights and compile the props'
+  // shaders now, so no ultimate ever stalls on it (rt: the render target the scene is drawn into)
+  warm(renderer, camera, rt) {
+    const S = sun(), R = prism(), tmp = new THREE.Scene();
+    S.g.visible = R.g.visible = true;
+    tmp.add(S.g, R.g);
+    const was = renderer.getRenderTarget();
+    renderer.setRenderTarget(rt);
+    try { renderer.compile(tmp, camera, G.scene); } finally { renderer.setRenderTarget(was); }
+    S.g.visible = R.g.visible = false;
+    G.scene.add(S.g, R.g);
+  }
+
   get ready() { return this.charge >= 1; }
   info(form) { return ULTS[form]; }
 
   // points: 100 fills the meter (scaled by difficulty). Only charges while transformed.
   gain(points) {
     const P = G.player;
-    if (G.mp) return; // ultimates stop time for the whole city: single-player only
     if (this.active || !P || P.form === 'boy' || !(points > 0)) return;
     const was = this.charge;
     this.charge = Math.min(1, this.charge + points / 100 * (G.diff?.ult ?? 1));
@@ -631,7 +659,6 @@ export class Ultimate {
 
   tryStart() {
     const P = G.player;
-    if (G.mp) { G.hud.toast('Ultimates are single-player only.', 1.4); return; }
     if (this.active || G.cine?.active) return;
     if (P.form === 'boy') { G.hud.toast(this.ready ? 'Transform first: ultimates are alien-only.' : `Ultimate ${Math.floor(this.charge * 100)}%: transform and fight to charge it.`, 1.6); return; }
     if (!this.ready) { G.audio.play('buzz'); G.hud.toast(`Ultimate charging: ${Math.floor(this.charge * 100)}%`, 1.2); return; }
@@ -671,6 +698,7 @@ export class Ultimate {
     this.s.setup?.(c);
     this.beats = [...this.s.beats, ...(c.beats || [])].sort((a, b) => a[0] - b[0]);
     this.fired = 0;
+    G.mp?.ultGo(this.s.name);
     this.el.name.textContent = this.s.name;
     this.el.tag.textContent = this.s.tag;
     this.el.card.classList.remove('show');
@@ -721,8 +749,9 @@ export class Ultimate {
     while (this.fired < this.beats.length && u >= this.beats[this.fired][0]) this.beats[this.fired++][1](P, c);
     s.tick?.(u, P, c, rdt, this.skipped);
 
-    this.worldScale = this.skipped ? 1 : s.world?.(u) ?? 1;
-    this.fxScale = this.skipped ? 1 : s.fx?.(u) ?? 1;
+    // (in multiplayer the city is shared: time can't stop for everyone else, so it never slows)
+    this.worldScale = this.skipped || G.mp ? 1 : s.world?.(u) ?? 1;
+    this.fxScale = this.skipped || G.mp ? 1 : s.fx?.(u) ?? 1;
     this.grade(this.skipped ? null : s.grade?.(u));
 
     // the alien performs (poses in models.js read st.ult)
@@ -784,6 +813,17 @@ export class Ultimate {
     cam.fov = lerp(shot.fov, gameFov, w * w);
     cam.updateProjectionMatrix();
   }
+
+  // multiplayer: another player's ultimate, seen from here. Its blows and effects arrive like any
+  // other move's; this draws the props only the ultimate has (Supernova's sun, the cathedral's prism)
+  spectate(R, dt) {
+    const u = R.st?.ult, s = u != null ? ULTS[R.form] : null;
+    if (R.ultC && R.ultC.s !== s) { R.ultC.s.hide(R.id); R.ultC = null; }
+    if (!s?.props) return;
+    if (!R.ultC) R.ultC = { s, base: R.np.clone(), prismPos: prismAt(R.np) };
+    s.props(u, R, R.ultC, dt, R.form === 'cinder' ? sun(R.id) : prism(R.id));
+  }
+  unspectate(R) { if (R.ultC) { R.ultC.s.hide(R.id); R.ultC = null; } }
 
   // every frame of gameplay: lingering effects, the rain hold, and the HUD meter
   tick(dt) {

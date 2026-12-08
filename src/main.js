@@ -221,7 +221,6 @@ function start() {
     G.hud.toast('Robots inbound! Press Q to pop up the watch dial.', 3.5);
     return;
   }
-  $('ult').classList.add('hidden');
   if (mp.coop) {
     if (mp.host) G.enemies.waves.start(); // the host runs the waves; guests see them
     G.hud.toast('Co-op: robots inbound! Stick together. (Click the game to grab the mouse.)', 4);
@@ -262,6 +261,7 @@ G.gameOver = (won, info = {}) => {
   if (G.overShown) return;
   G.overShown = true;
   G.over = true;
+  if (G.ult.active) G.ult.finish(); // (multiplayer: the match can end mid-ultimate)
   document.exitPointerLock?.();
   $('over').classList.remove('hidden');
   $('pause').classList.add('hidden');
@@ -439,7 +439,9 @@ function simulate(rdt) {
     G.time += dt;
     if (G.mp) {
       G.mp.step(dt, rdt);
+      if (G.ult.active) Input.dx = Input.dy = 0; // the ultimate's shot holds the camera
       updateCamera(rdt);
+      G.ult.camera(camera);
       return;
     }
     if (!G.over) G.watch.update(dt, rdt);
@@ -506,6 +508,7 @@ function frame(now = performance.now()) {
   composer.render();
   Input.endFrame();
 }
+G.ult.warm(renderer, camera, rt);
 frame();
 
 // dev tool: ?capture records each alien's transformation cutscene as a GIF
