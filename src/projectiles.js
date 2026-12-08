@@ -31,6 +31,7 @@ export class Projectiles {
   spawn(type, pos, vel, o = {}) {
     let mesh;
     if (type === 'car') mesh = o.car.group;
+    else if (type === 'tree') mesh = o.tree.group;
     else {
       mesh = new THREE.Mesh(this.geo[type], this.mat[type]);
       if (type === 'fireball' && o.scale) mesh.scale.setScalar(o.scale);
@@ -38,8 +39,8 @@ export class Projectiles {
     }
     const p = {
       type, mesh, pos: pos.clone(), vel: vel.clone(), owner: o.owner || 'enemy', dmg: o.dmg ?? 6,
-      r: { bullet: 0.2, water: 0.3, fireball: 0.4, shard: 0.25, missile: 0.35, car: 1.6, ricochet: 0.2, oil: 0.35 }[type],
-      grav: { water: -9, car: -22, oil: -9 }[type] || 0, life: o.life ?? 4, car: o.car, spin: new V3(rand(-3, 3), rand(-2, 2), rand(-3, 3)),
+      r: { bullet: 0.2, water: 0.3, fireball: 0.4, shard: 0.25, missile: 0.35, car: 1.6, tree: 2, ricochet: 0.2, oil: 0.35 }[type],
+      grav: { water: -9, car: -22, tree: -22, oil: -9 }[type] || 0, life: o.life ?? 4, car: o.car, tree: o.tree, spin: new V3(rand(-3, 3), rand(-2, 2), rand(-3, 3)),
       source: o.source, dmgType: { bullet: 'bullet', water: 'water', missile: 'explosion', oil: 'explosion' }[type] || 'bullet',
     };
     mesh.position.copy(p.pos);
@@ -50,7 +51,7 @@ export class Projectiles {
 
   remove(i) {
     const p = this.list[i];
-    if (p.type !== 'car') this.scene.remove(p.mesh);
+    if (p.type !== 'car' && p.type !== 'tree') this.scene.remove(p.mesh);
     this.list.splice(i, 1);
   }
 
@@ -61,13 +62,14 @@ export class Projectiles {
       case 'fireball': {
         const s = p.mesh.scale.x;
         fx.explosion(pos, 0.55 * s);
-        E.aoe(pos, 3.2, 12 * s, { knock: 6, up: 3, burn: 2, exclude: hitEnemy });
+        E.aoe(pos, 3.2 * Math.max(1, s), 12 * s, { knock: 6 * Math.max(1, s), up: 3 * Math.max(1, s), burn: 2, exclude: hitEnemy });
         W.heatArea(pos, 3, 0.9);
         W.hitHydrants(pos, 1.2);
         for (const b of W.barriers) if (b.state === 'solid' && Math.hypot(b.pos.x - pos.x, b.pos.z - pos.z) < 3) W.heatBarrier(b, 0.3);
         for (const c of W.cars) if (c.state === 'parked' && Math.hypot(c.pos.x - pos.x, c.pos.z - pos.z) < 3 && pos.y < 2.5) W.igniteCar(c);
-        if (pos.y < 0.6) fx.decal('scorch', pos.x, pos.z, 2.4, 25);
+        if (pos.y < 0.6) fx.decal('scorch', pos.x, pos.z, 2.4 * Math.max(1, s), 25);
         G.audio.play('explode', 0.08);
+        if (s > 1.4) fx.shake(0.45); // a combo METEOR
         break;
       }
       case 'shard':
@@ -118,6 +120,20 @@ export class Projectiles {
         fx.decal('crater', car.group.position.x, car.group.position.z, 5, 40);
         break;
       }
+      case 'tree': {
+        // a whole tree crashing down: a wide sweep that flattens robots and sheds leaves everywhere
+        const t = p.tree, g = pos.clone().setY(Math.max(pos.y, 0.3));
+        E.aoe(g.clone().setY(g.y + 1), 5.5, p.dmg, { knock: 18, up: 9, stun: 1.2 });
+        W.smash(g, 3);
+        W.leafBurst(g.clone().setY(g.y + 2), 45);
+        fx.dust(g, 22, 2.4, 0x6a5a44);
+        fx.ring(g, 0xd8c8a0, 1, 7, 0.45, { intensity: 0.8 });
+        fx.shake(0.6);
+        G.audio.play('land'); G.audio.play('crack');
+        t.hp -= 2;
+        W.fell(t, pos, Math.atan2(p.vel.x, p.vel.z));
+        break;
+      }
     }
   }
 
@@ -139,6 +155,11 @@ export class Projectiles {
       p.pos.addScaledVector(p.vel, sdt);
       p.mesh.position.copy(p.pos);
       if (p.type === 'car') { p.mesh.rotation.x += p.spin.x * sdt; p.mesh.rotation.z += p.spin.z * sdt; }
+      else if (p.type === 'tree') {
+        // end over end about the middle of the tree (the group pivots at the trunk base)
+        p.mesh.rotation.x += 7 * sdt;
+        p.mesh.position.sub(_v.set(0, p.tree.top * 0.5, 0).applyEuler(p.mesh.rotation));
+      }
       else if (p.type !== 'water' && p.type !== 'fireball' && p.type !== 'oil') p.mesh.quaternion.setFromUnitVectors(FWD, _v2.copy(p.vel).normalize());
       if (p.type === 'fireball') {
         G.fx.emit('add', p.pos, { count: 2, color: 0xff7020, spread: 0.6, life: [0.15, 0.35], size: [0.3 * p.mesh.scale.x, 0.5 * p.mesh.scale.x], grow: 0.4, intensity: 2.4, colorVar: 0.4 });
@@ -149,7 +170,7 @@ export class Projectiles {
 
       let dead = p.life <= 0;
       // world
-      if (!dead && (p.pos.y <= 0.05 || W.pointInBuilding(p.pos))) { this.impact(p); dead = true; }
+      if (!dead && (p.pos.y <= (p.type === 'tree' ? 1.2 : 0.05) || W.pointInBuilding(p.pos))) { this.impact(p); dead = true; }
       if (!dead && p.owner === 'enemy') {
         const cr = G.crystals.hit(p.pos, p.r);
         if (cr) {
@@ -178,11 +199,11 @@ export class Projectiles {
         }
       } else if (!dead && p.owner === 'player') {
         for (const e of E.list) {
-          if (e.dead || e.grabbed && p.type === 'car') continue;
+          if (e.dead || e.grabbed && (p.type === 'car' || p.type === 'tree')) continue;
           const c = E.center(e, _v);
           const rr = e.radius + p.r;
           if (c.distanceToSquared(p.pos) < rr * rr || (Math.hypot(c.x - p.pos.x, c.z - p.pos.z) < rr && Math.abs(c.y - p.pos.y) < e.height * 0.5 + p.r)) {
-            if (p.type !== 'car') E.damage(e, p.dmg, { knock: _v2.copy(p.vel).normalize().multiplyScalar(p.type === 'fireball' ? 5 : 2), burn: p.type === 'fireball' ? 2 : 0 });
+            if (p.type !== 'car' && p.type !== 'tree') E.damage(e, p.dmg, { knock: _v2.copy(p.vel).normalize().multiplyScalar(p.type === 'fireball' ? 5 : 2), burn: p.type === 'fireball' ? 2 : 0 });
             this.impact(p, e);
             dead = true;
             break;
@@ -202,7 +223,7 @@ export class Projectiles {
             if (b.state !== 'solid') continue;
             if (Math.abs(p.pos.x - b.pos.x) < b.hx && Math.abs(p.pos.z - b.pos.z) < b.hz + p.r) {
               if (p.type === 'fireball') W.heatBarrier(b, 0.35);
-              if (p.type === 'car') W.smash(p.pos, 2);
+              if (p.type === 'car' || p.type === 'tree') W.smash(p.pos, 2);
               this.impact(p); dead = true; break;
             }
           }

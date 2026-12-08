@@ -1,5 +1,5 @@
-// Dev tool: records every alien's transformation cutscene, or its ultimate, as an animated GIF,
-// e.g. for PR descriptions. Open the game with ?capture (add &mute to keep it quiet) and click a
+// Dev tool: records every alien's transformation cutscene, its ultimate, or a scripted combo demo
+// as an animated GIF, e.g. for PR descriptions. Open the game with ?capture (add &mute to keep it quiet) and click a
 // button: it plays each one in turn and saves cutscene-<alien>.gif / ultimate-<alien>.gif into
 // ./captures when served by tools/devserver.py (otherwise it downloads them; add &nodownload to
 // only preview them). Ultimates are staged with the robots each one is best against.
@@ -7,6 +7,8 @@
 import { GIFEncoder, quantize, applyPalette } from 'https://cdn.jsdelivr.net/npm/gifenc@1.0.3/dist/gifenc.esm.js';
 import { G } from './state.js';
 import { FORM_ORDER } from './watch.js';
+import { Input } from './input.js';
+import { POND } from './world.js';
 
 const W = 480;         // GIF width; height follows the window's aspect ratio
 const FPS = 15;
@@ -18,17 +20,53 @@ const panel = document.createElement('div');
 panel.style.cssText = 'position:fixed;left:12px;top:12px;z-index:50;width:300px;padding:12px;background:rgba(8,12,10,.9);border:1px solid rgba(57,255,122,.5);border-radius:10px;font-size:12px;pointer-events:auto';
 panel.innerHTML = '<button id="capBtn" style="margin:0;padding:10px;font-size:13px">RECORD CUTSCENE GIFS</button>' +
   '<button id="capUlt" style="margin:8px 0 0;padding:10px;font-size:13px">RECORD ULTIMATE GIFS</button>' +
+  '<button id="capCombo" style="margin:8px 0 0;padding:10px;font-size:13px">RECORD COMBO GIFS</button>' +
   '<div id="capStatus" style="margin-top:8px;line-height:1.4">Plays each alien\'s transformation and saves cutscene-&lt;alien&gt;.gif</div>' +
   '<div id="capOut" style="max-height:70vh;overflow:auto"></div>';
 document.body.appendChild(panel);
 const status = (s) => { $('capStatus').textContent = s; };
 
 let H = 270, cvs, ctx, rec = null, lastGrab = 0;
+// Combo demos are timed by game time, not wall time: on a slow GPU the game runs in slow motion
+// (each frame's step is capped), and game-time frame delays still play the GIF back at true speed.
+let gameClock = false;
+const clock = () => (gameClock ? G.time * 1000 : performance.now());
+
+// paint a DOM text element over the frame (the GIF only sees the WebGL canvas)
+function paintText(el, alpha, glow) {
+  if (alpha < 0.01 || !el.textContent) return;
+  const sx = W / innerWidth, sy = H / innerHeight;
+  const cs = getComputedStyle(el), r = el.getBoundingClientRect();
+  ctx.save();
+  ctx.globalAlpha = Math.min(1, alpha);
+  ctx.font = `${cs.fontWeight} ${parseFloat(cs.fontSize) * sy}px ${cs.fontFamily}`;
+  ctx.letterSpacing = `${(parseFloat(cs.letterSpacing) || 0) * sy}px`;
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = cs.color;
+  ctx.shadowColor = glow ? cs.color : '#000';
+  ctx.shadowBlur = glow ? 10 : 4;
+  ctx.fillText(cs.textTransform === 'uppercase' ? el.textContent.toUpperCase() : el.textContent, r.left * sx, r.top * sy);
+  ctx.restore();
+}
+// the combo panel: hit count, rank, multiplier, timer bar and the finisher callout
+function paintCombo() {
+  const box = $('combo'), op = parseFloat(getComputedStyle(box).opacity);
+  if (op > 0.01) {
+    paintText($('comboN'), op, true);
+    paintText($('comboRank'), op);
+    paintText($('comboMult'), op);
+    const bar = $('comboFill').getBoundingClientRect(), sx = W / innerWidth, sy = H / innerHeight;
+    ctx.save(); ctx.globalAlpha = op; ctx.fillStyle = getComputedStyle($('comboFill')).backgroundColor;
+    ctx.fillRect(bar.left * sx, bar.top * sy, bar.width * sx, Math.max(2, bar.height * sy)); ctx.restore();
+  }
+  paintText($('comboCall'), parseFloat(getComputedStyle($('comboCall')).opacity), true);
+  paintText($('toast'), parseFloat(getComputedStyle($('toast')).opacity));
+}
 
 // Grab a frame straight after the composer renders (the WebGL buffer is only valid then),
 // then paint the DOM overlays the cutscene uses: the flash, the letterbox bars and the title card.
 function grab() {
-  const now = performance.now();
+  const now = clock();
   if (now - lastGrab < 1000 / FPS - 2) return;
   lastGrab = now;
   const sx = W / innerWidth, sy = H / innerHeight;
@@ -59,6 +97,7 @@ function grab() {
       ctx.restore();
     }
   }
+  if (gameClock) paintCombo();
   rec.push({ data: ctx.getImageData(0, 0, W, H).data, t: now });
 }
 
@@ -156,6 +195,83 @@ async function recordUlt(form) {
   return encode(frames);
 }
 
+// ---------------------------------------------------------------- combos
+// Scripted demos of the combo finishers and Quadbrute's tree. Inputs are fed straight into
+// Input, and every wait is in game seconds so the script stays in step at any frame rate.
+const waitG = async (s) => { const t = G.time + s; while (G.time < t) await sleep(5); };
+const tap = async (gap) => { Input.mouse[0] = true; Input.mousePressed[0] = true; const t = G.time; while (G.time === t) await sleep(5); await waitG(0.06); Input.mouse[0] = false; await waitG(gap); };
+const key = async (code, gap) => { Input.pressed.add(code); await waitG(gap); };
+// a tree out in the open: no building within 12 m, the pond and its fountain out of the shot,
+// and no other canopy behind it for the chase camera to get stuck in
+function treeSpot() {
+  const ts = G.world.trees.filter((t) => t.parts);
+  const open = (t) => [[0, 10], [-8, 4], [8, 4], [-10, -6], [10, -6], [0, -12], [-6, 12], [6, 12]].every(([dx, dz]) => !G.world.pointInBuilding({ x: t.x + dx, y: 1, z: t.z + dz }));
+  const ok = ts.filter((t) => Math.abs(t.x) < 70 && Math.abs(t.z) < 70 && open(t) && Math.hypot(t.x - POND.x, t.z + 6 - POND.z) > POND.r + 10 &&
+    !ts.some((o) => o !== t && Math.abs(o.x - t.x) < 5 && o.z > t.z - 1 && o.z < t.z + 16));
+  ok.sort((a, b) => Math.hypot(a.x, a.z - 22) - Math.hypot(b.x, b.z - 22));
+  return [ok[0].x, ok[0].z + 3.3];
+}
+const row = (type, n, d, gap = 1.7) => Array.from({ length: n }, (_, i) => [type, (i - (n - 1) / 2) * gap, d - (i % 2) * 0.8]);
+const DEMOS = {
+  tree: {
+    at: treeSpot, robots: [...row('trooper', 3, -5.5), ...row('trooper', 3, -15, 2.4)],
+    async play() {
+      await key('KeyE', 0.7);                          // uproot
+      for (let i = 0; i < 3; i++) await tap(i < 2 ? 0.75 : 1.1); // swing, swing, TIMBER!
+      await key('KeyE', 2.2);                          // hurl it at the second group
+    },
+  },
+  quad: {
+    robots: [...row('trooper', 3, -3.4, 1.5), ['lancer', 0, -9]],
+    async play() {
+      for (let i = 0; i < 4; i++) await tap(i < 3 ? 0.42 : 1.1); // fist, fist, fist, QUAD SLAM
+      const P = G.player, e = G.enemies.list.find((r) => r.type === 'lancer');
+      if (e) { e.pos.set(P.pos.x, 0, P.pos.z - 3.2); e.hp = 500; }
+      await waitG(0.3);
+      await key('KeyE', 0.5);                          // grab the lancer…
+      for (let i = 0; i < 4; i++) await tap(i < 3 ? 0.42 : 1.4); // …and PILEDRIVE it
+    },
+  },
+  boy: { robots: [['trooper', 0, -1.7]], async play() { for (let i = 0; i < 3; i++) await tap(i < 2 ? 0.5 : 1.2); } },
+  cinder: {
+    robots: [...row('trooper', 5, -14, 1.6)],
+    // a fireball every ~0.42 s while held (0.12 s charge + 0.3 s cooldown): four is the METEOR
+    async play() { G.player._toldAsphalt = true; Input.mouse[0] = true; await waitG(1.55); Input.mouse[0] = false; await waitG(1.6); },
+  },
+  velo: { robots: [...row('trooper', 5, -8, 1.5)], async play() { for (let i = 0; i < 3; i++) await tap(i < 2 ? 0.55 : 1.4); } },
+  shard: { robots: [...row('lancer', 5, -12, 1.8)], async play() { for (let i = 0; i < 3; i++) await tap(i < 2 ? 0.5 : 1.4); } },
+};
+async function recordCombo(name) {
+  const P = G.player, demo = DEMOS[name], form = name === 'tree' ? 'quad' : name;
+  if (P.form !== 'boy') P.revert('manual');
+  clearStage();
+  const [x, z] = demo.at ? demo.at() : [0, 22];
+  P.pos.set(x, 0, z); P.vel.set(0, 0, 0); P.speed = 0; P.facing = P.moveYaw = Math.PI;
+  G.camYaw = Math.PI; G.camPitch = -0.14;
+  if (form !== 'boy') { P.transform(form); G.hud.banner('', '', 0.01); G.watch.state = 'active'; G.watch.timeLeft = 60; G.watch.malf = 0; }
+  P.invuln = 99;
+  // the robots stand dazed in a line ahead, beefed up so the whole chain has something to hit
+  for (const [type, dx, dz] of demo.robots) {
+    const e = G.enemies.spawn(type, x + dx, z + dz);
+    e.pos.set(x + dx, 0, z + dz); e.yaw = 0; e.cd = 99; e.stun = 99; e.hp *= 2.5;
+  }
+  G.combo.drop(); G.combo.best = 0;
+  await waitG(1.0);
+  G.hud.toast('', 0.01); // e.g. the adaptive-quality notice
+  G.camYaw = Math.PI; G.camPitch = -0.14;
+  // film grain is noise in every pixel of every frame: it would triple the GIF's size
+  const grain = G.grade.uniforms.uGrain.value;
+  G.grade.uniforms.uGrain.value = 0;
+  gameClock = true; rec = []; lastGrab = 0;
+  await waitG(0.3);
+  await demo.play();
+  const frames = rec; rec = null; gameClock = false;
+  G.grade.uniforms.uGrain.value = grain;
+  P.invuln = 0;
+  status(`Encoding ${name} combo (${frames.length} frames)…`);
+  return encode(frames);
+}
+
 function setup() {
   H = Math.round(W * innerHeight / innerWidth / 2) * 2;
   cvs = document.createElement('canvas'); cvs.width = W; cvs.height = H;
@@ -184,23 +300,25 @@ async function save(blob, name) {
   window.__captures = (window.__captures || []).concat({ name, bytes: blob.size, saved });
 }
 
-async function run(kind, forms = FORM_ORDER) {
-  $('capBtn').disabled = $('capUlt').disabled = true;
+async function run(kind, forms) {
+  forms = forms || (kind === 'combo' ? Object.keys(DEMOS) : FORM_ORDER);
+  $('capBtn').disabled = $('capUlt').disabled = $('capCombo').disabled = true;
   setup();
   for (const form of forms) {
-    status(`Recording ${form}${kind === 'ult' ? ' ultimate' : ''}…`);
-    const blob = kind === 'ult' ? await recordUlt(form) : await recordForm(form);
-    await save(blob, kind === 'ult' ? `ultimate-${form}.gif` : `cutscene-${form}.gif`);
+    status(`Recording ${form}${kind === 'ult' ? ' ultimate' : kind === 'combo' ? ' combo' : ''}…`);
+    const blob = kind === 'ult' ? await recordUlt(form) : kind === 'combo' ? await recordCombo(form) : await recordForm(form);
+    await save(blob, `${kind === 'ult' ? 'ultimate' : kind === 'combo' ? 'combo' : 'cutscene'}-${form}.gif`);
   }
   if (G.player.form !== 'boy') G.player.revert('manual');
-  if (kind === 'ult') clearStage();
+  if (kind !== 'cutscene') clearStage();
   status('Done. The GIFs are in the captures/ folder (or your downloads).');
-  $('capBtn').disabled = $('capUlt').disabled = false;
+  $('capBtn').disabled = $('capUlt').disabled = $('capCombo').disabled = false;
 }
 
 $('capBtn').addEventListener('click', () => run('cutscene'));
 $('capUlt').addEventListener('click', () => run('ult'));
-// for scripted runs: __capture('ult', ['quad']) records just one
+$('capCombo').addEventListener('click', () => run('combo'));
+// for scripted runs: __capture('ult', ['quad']) records just one; __capture('combo', ['tree']) the tree demo
 window.__capture = (kind, forms) => run(kind, forms);
 // step through an ultimate: __ult('quad') stages and fires it, __at(t) pauses at t seconds in, __go() resumes
 window.__at = async (t) => { while (!(G.ult.active && G.ult.t >= t)) await sleep(4); G.paused = true; return G.ult.t; };

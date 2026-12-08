@@ -24,6 +24,10 @@ const ABILITIES = {
 const CDMAX = { fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2 };
 
 const GRAV = 30;
+// Basic-attack chains: attack again within CHAIN_GAP seconds of the last one to advance the
+// chain; its last step is the form's finisher. CHAIN[form] = [steps, finisher name].
+const CHAIN_GAP = 0.9;
+const CHAIN = { boy: [3, 'UPPERCUT'], cinder: [4, 'METEOR'], quad: [4, 'QUAD SLAM'], velo: [3, 'RAZOR FLURRY'], shard: [3, 'SHARD STORM'], pound: [4, 'PILEDRIVER'], swing: [3, 'TIMBER!'] };
 const _v = new V3(), _v2 = new V3(), _v3 = new V3(), UP = new V3(0, 1, 0);
 
 // ======================================================================== crystal structures
@@ -164,6 +168,7 @@ export class Player {
     this.soak = 0; this.cracks = 0; this.crestBroken = 0; this.prism = false;
     this.held = null; this.spinout = 0; this.wallRun = null; this.stillT = 0; this.leaping = false;
     this.vortex = null; this.dash = null; this.charging = 0; this.raying = false; this.clapT = -1; this.hammerT = -1;
+    this.chainI = 0; this.chainT = -9; this.smashT = -1; this.swingT = -1; this.swingFin = false; this.rayHitT = 0; this.vortexHitT = 0;
     this.flying = false; this.combo = 0; this.throwHand = 0; this.heatTick = 0; this.meltDecal = null; this.stepTick = 0; this.skidT = 0;
     this.st.atk = null; this.st.holding = null; this.st.soak = 0; this.st.cracks = 0; this.st.crestBroken = 0; this.st.prism = false;
     this.rayMesh && (this.rayMesh.visible = false);
@@ -295,6 +300,7 @@ export class Player {
     this.lastHurt = 0;
     G.ult?.gain(d / 2); // taking hits while transformed charges the ultimate too
     G.hud.hurt(d);
+    if (d > 4) G.combo?.drop(); // a real hit breaks the chain; chip damage doesn't
     if (d > 2) G.audio.play('hurt', 0.12);
     if (this.hp <= 0) {
       if (f === 'boy') this.die();
@@ -313,6 +319,16 @@ export class Player {
 
   // ------------------------------------------------------------------ helpers
   cool(k, t) { this.cd[k] = t ?? CDMAX[k]; }
+  // advance the basic-attack chain (see CHAIN); returns true on the finisher step
+  chainStep(kind) {
+    const [len, name] = CHAIN[kind];
+    const cont = this.st.t - this.chainT < CHAIN_GAP && this.chainKind === kind && this.chainI < len;
+    this.chainI = cont ? this.chainI + 1 : 1;
+    this.chainT = this.st.t; this.chainKind = kind;
+    const fin = this.chainI === len;
+    if (fin) G.combo.callout(name);
+    return fin;
+  }
   ready(k) { return !(this.cd[k] > 0); }
   startAtk(name, dur, extra = {}) {
     this.st.atk = name; this.atkTime = 0; this.atkDur = dur; this.st.atkT = 0;
@@ -354,6 +370,8 @@ export class Player {
       car.group.rotation.set(0, Math.round(car.group.rotation.y / (Math.PI / 2)) * (Math.PI / 2), 0);
       G.world.setCarExtents(car);
       G.world.resolveCircle(car.group.position, 1.6);
+    } else if (h.kind === 'tree') {
+      G.world.fell(h.ref, this.pos.clone().addScaledVector(this.facingDir(_v), 2), this.facing);
     }
     this.held = null;
     this.st.holding = null;
@@ -395,6 +413,7 @@ export class Player {
     if (onWaterSurface && !(this.form === 'velo' && this.speed > 18)) maxSpd *= this.form === 'quad' ? 0.8 : 0.5;
     if (this.form === 'shard') { if (zone.grass) maxSpd *= 0.82; if (this.prism) maxSpd *= 0.3; }
     if (this.form === 'quad' && this.held?.kind === 'car') maxSpd *= 0.7;
+    if (this.form === 'quad' && this.held?.kind === 'tree') maxSpd *= 0.85;
     if (watchBusy) maxSpd *= 0.5;
 
     // ---- horizontal movement
@@ -523,6 +542,7 @@ export class Player {
     else if (this.spinout <= 0) { m.body.rotation.x = this.form === 'velo' ? 0 : 0; m.body.position.z = 0; }
     const flick = this.invuln > 0 && this.invuln < 0.6 && Math.sin(st.t * 40) > 0.3;
     m.root.visible = !flick;
+    if (this.held?.kind === 'tree') this.gripTree(this.held.ref);
 
     // ---- per-form light (glow onto surroundings)
     const [lc, li] = F.light;
@@ -548,7 +568,12 @@ export class Player {
       case 'cinder': return this.soak > 0.05 ? `<span style="color:#7fc4ff">SOAKED ${Math.round(this.soak * 100)}%</span> — glow dimming, moving stiffly` : (this.flare > 0.7 ? 'Flaring up!' : '');
       case 'velo': return `SPEED ${Math.round(this.speed * 3.6)} km/h${this.spinout > 0 ? ' — <span style="color:#ff6a6a">SPINNING OUT</span>' : ''}${G.projTimeScale < 0.6 ? ' — bullets hang in the air' : ''}`;
       case 'shard': return this.cracks > 0.05 ? `<span style="color:#d8fff0">CRACKS ${Math.round(this.cracks * 100)}%</span>${this.prism ? ' — PRISM STANCE' : ''}` : (this.prism ? 'PRISM STANCE — lasers will be redirected' : '');
-      case 'quad': return this.held ? `Holding ${this.held.kind === 'car' ? 'a car' : 'a robot'} — E to throw` : '';
+      case 'quad': {
+        const h = this.held;
+        if (!h) return '';
+        if (h.kind === 'tree') return `Wielding a tree (${'|'.repeat(Math.max(h.ref.hp, 0))}) — LMB to swing, E to throw`;
+        return h.kind === 'car' ? 'Holding a car — E to throw' : 'Holding a robot — LMB to pound it, E to throw';
+      }
       default: return this.hp < 40 ? '<span style="color:#ff7a7a">Hurt — find cover!</span>' : '';
     }
   }
@@ -709,11 +734,16 @@ export class Player {
       // ============================================================ KID
       case 'boy': {
         if (Lp && this.ready('punch')) {
-          this.cool('punch', 0.45);
+          // jab, jab, UPPERCUT
+          const fin = this.chainStep('boy');
+          this.cool('punch', fin ? 0.6 : 0.45);
           this.faceAim(99, 1);
-          this.startAtk('punch', 0.3);
-          const c = this.center().addScaledVector(this.facingDir(_v), 1);
-          if (E.aoe(c, 1.0, 8, { knock: 4, up: 1 })) G.audio.play('punch');
+          this.startAtk(fin ? 'uppercut' : 'punch', fin ? 0.4 : 0.3);
+          const c = this.center().addScaledVector(this.facingDir(_v), fin ? 1.2 : 1);
+          if (E.aoe(c, fin ? 1.4 : 1.0, fin ? 18 : 8, fin ? { knock: 5, up: 9, stun: 0.8 } : { knock: 4, up: 1 })) {
+            G.audio.play('punch');
+            if (fin) { G.fx.shake(0.2); G.fx.sparks(c, 0xffd070, 10, 7); }
+          }
           G.world.hitHydrants(c, 0.6);
         }
         break;
@@ -727,15 +757,18 @@ export class Player {
           st.charge = Math.min(1, this.charging / 0.12);
           if (this.charging >= 0.12) {
             this.charging = 0;
-            this.cool('fire', 0.3 * (1 + soak * 1.8));
+            // every fourth fireball in a chain is a METEOR: twice the size, a far bigger blast
+            const fin = this.chainStep('cinder');
+            this.cool('fire', (fin ? 0.55 : 0.3) * (1 + soak * 1.8));
             this.throwHand ^= 1;
             this.faceAim(99, 1);
             const src = m.handWorld(this.throwHand, new V3());
             const dir = this.aimFrom(src, new V3());
-            G.proj.spawn('fireball', src, dir.multiplyScalar(44), { owner: 'player', dmg: 24 * (1 - soak * 0.5), scale: 1 - soak * 0.4 });
-            this.startAtk('throw', 0.25, { atkHand: this.throwHand });
-            this.flare = Math.min(1, this.flare + 0.45);
+            G.proj.spawn('fireball', src, dir.multiplyScalar(fin ? 36 : 44), { owner: 'player', dmg: (fin ? 55 : 24) * (1 - soak * 0.5), scale: (fin ? 1.9 : 1) * (1 - soak * 0.4) });
+            this.startAtk('throw', fin ? 0.35 : 0.25, { atkHand: this.throwHand });
+            this.flare = fin ? 1 : Math.min(1, this.flare + 0.45);
             G.audio.play('fireball');
+            if (fin) { G.fx.shake(0.2); G.fx.emit('add', src, { count: 24, color: 0xff7a20, spread: 4, life: [0.2, 0.4], size: [0.3, 0.6], intensity: 2.6 }); }
           }
         } else st.charge = damp(st.charge || 0, 0, 8, dt);
 
@@ -756,10 +789,13 @@ export class Player {
           const wdt = (0.12 + Math.sin(st.t * 60) * 0.03) * (0.5 + power * 0.5);
           this.rayMesh.scale.set(wdt, wdt, len);
           this.rayMesh.material.color.setRGB(3 * power + 0.5, 1.2 * power + 0.3, 0.3);
+          let scorching = false;
           for (const e of E.list) {
             if (e.dead) continue;
-            if (pointSegDist(E.center(e, _v), src, end) < e.radius + 0.5) E.damage(e, 48 * power * dt, { burn: 2, silent: true });
+            if (pointSegDist(E.center(e, _v), src, end) < e.radius + 0.5) { E.damage(e, 48 * power * dt, { burn: 2, silent: true }); scorching = true; }
           }
+          // the ray's damage is continuous, so it feeds the combo on a steady beat while it's on a robot
+          if ((this.rayHitT -= dt) <= 0 && scorching) { this.rayHitT = 0.4; G.combo.hit(); }
           for (const bar of G.world.barriers) {
             if (bar.state !== 'solid') continue;
             if (pointSegDist(_v.set(bar.pos.x, 1, bar.pos.z), src, end) < 2.2) G.world.heatBarrier(bar, 0.75 * power * dt);
@@ -837,17 +873,43 @@ export class Player {
           G.audio.play('step', 0.15);
           if (this.onGround) G.fx.dust(this.pos.clone().setY(this.pos.y + 0.1), 3, 0.8);
         };
-        if (L && this.ready('punch')) {
+        if (L && this.ready('punch') && this.held?.kind === 'tree') {
+          // swing the tree overhead like a club; the third swing in a row is TIMBER!
+          this.swingFin = this.chainStep('swing');
+          this.cool('punch', this.swingFin ? 0.95 : 0.7);
+          this.startAtk('swing', this.swingFin ? 0.6 : 0.5);
+          this.swingT = this.swingFin ? 0.36 : 0.3; // lands as the slam pose completes (atkT 0.6)
+          this.faceAim(2, 1);
+          G.audio.play('whoosh');
+        } else if (L && this.ready('punch')) {
           this.cool('punch');
           const arm = [1, 2, 0, 3][this.combo++ % 4];
           this.startAtk('punch', 0.32, { atkArm: arm });
           this.faceAim(1.2, 1);
           if (this.held?.kind === 'enemy') {
+            // pound the robot in your fists; the fourth blow PILEDRIVES it into the street
             const e = this.held.ref;
-            E.damage(e, 34, {});
+            const fin = this.chainStep('pound');
+            E.damage(e, fin ? 50 : 34, {});
             G.audio.play('punch');
-            G.fx.shake(0.15);
+            G.fx.shake(fin ? 0.5 : 0.15);
+            if (fin && !e.dead) {
+              this.held = null; st.holding = null;
+              e.grabbed = false;
+              const g = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
+              e.pos.set(g.x, G.world.groundY(g.x, g.z, this.pos.y + 1), g.z);
+              e.stun = Math.max(e.stun, 2.2); e.trip = Math.max(e.trip, 2.2);
+              E.aoe(e.pos.clone().setY(e.pos.y + 0.6), 4, 28, { exclude: e, knock: 12, up: 6 });
+              G.fx.decal('crater', g.x, g.z, 3, 30, undefined, 1, { y: e.pos.y });
+              G.fx.dust(e.pos.clone().setY(e.pos.y + 0.2), 16, 1.6);
+              G.audio.play('land');
+            }
             if (e.dead) { this.held = null; st.holding = null; }
+          } else if (this.chainStep('quad')) {
+            // fourth punch in a row: all four fists come down together
+            this.startAtk('smash', 0.48);
+            this.cool('punch', 0.75);
+            this.smashT = 0.24;
           } else {
             const fd = this.facingDir(_v);
             const c = this.center().addScaledVector(fd, 2.2).setY(this.pos.y + 1.8);
@@ -860,6 +922,17 @@ export class Player {
             else G.audio.play('whoosh', 0.2);
           }
         }
+        if (this.smashT >= 0 && (this.smashT -= dt) < 0) {
+          const c = this.pos.clone().addScaledVector(this.facingDir(_v), 2.6);
+          E.aoe(c.clone().setY(this.pos.y + 1), 4.4, 55, { knock: 18, up: 11, stun: 1 });
+          G.world.smash(c.clone().setY(this.pos.y + 0.4), 2.2);
+          G.fx.decal('crater', c.x, c.z, 4, 30, undefined, 1, { y: this.pos.y });
+          G.fx.ring(c.clone().setY(this.pos.y + 0.3), 0xffe0c0, 1, 6, 0.4, { intensity: 1.1 });
+          G.fx.dust(c.clone().setY(this.pos.y + 0.2), 20, 2);
+          G.fx.shake(0.6);
+          G.audio.play('land'); G.audio.play('punch');
+        }
+        if (this.swingT >= 0 && (this.swingT -= dt) < 0 && this.held?.kind === 'tree') this.treeImpact(this.held.ref, this.swingFin);
         if (R && this.ready('clap')) {
           this.cool('clap');
           this.startAtk('clap', 0.7);
@@ -886,16 +959,32 @@ export class Player {
           this.cool('grab');
           if (this.held) this.throwHeld();
           else {
+            // small robots (no bosses, no fliers), cars and trees: grab whichever is closest in front
             const front = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
-            const car = G.world.nearestCar(front, 3.2);
+            const flat = (x, z) => Math.hypot(x - front.x, z - front.z);
+            const cands = [];
             const en = E.nearest(front, 3.4, (e) => !e.boss && !e.flying);
-            if (en && (!car || en.pos.distanceTo(front) < Math.hypot(car.pos.x - front.x, car.pos.z - front.z))) {
+            if (en) cands.push(['enemy', en, flat(en.pos.x, en.pos.z) - 0.5]);
+            const car = G.world.nearestCar(front, 3.2);
+            if (car) cands.push(['car', car, flat(car.pos.x, car.pos.z)]);
+            const tree = G.world.nearestTree(front, 3.6);
+            if (tree) cands.push(['tree', tree, tree.group ? flat(tree.group.position.x, tree.group.position.z) : flat(tree.x, tree.z)]);
+            cands.sort((a, b) => a[2] - b[2]);
+            const pick = cands[0]?.[0];
+            if (pick === 'tree') {
+              G.world.uproot(tree);
+              this.held = { kind: 'tree', ref: tree };
+              st.holding = 'tree';
+              G.audio.play('grab'); G.audio.play('crack');
+              G.fx.shake(0.35);
+              G.hud.toast('Uprooted a tree! LMB to swing it, E to throw.', 1.8);
+            } else if (pick === 'enemy') {
               this.held = { kind: 'enemy', ref: en };
               en.grabbed = true; en.caged = null;
               st.holding = 'enemy';
               G.audio.play('grab');
               G.hud.toast('Grabbed! LMB to pound it, E to throw.', 1.6);
-            } else if (car) {
+            } else if (pick === 'car') {
               this.held = { kind: 'car', ref: car };
               car.state = 'held';
               st.holding = 'car';
@@ -912,6 +1001,8 @@ export class Player {
             const e = this.held.ref;
             if (e.dead) { this.held = null; st.holding = null; }
             else { e.pos.copy(this.pos).addScaledVector(fd, 1.7).setY(this.pos.y + 1.4); e.yaw = this.facing + Math.PI; }
+          } else if (this.held.kind === 'tree') {
+            // placed after the model animates (see update), so it sits in this frame's fists
           } else {
             const car = this.held.ref;
             car.group.position.copy(this.pos).setY(this.pos.y + 4.4);
@@ -937,7 +1028,7 @@ export class Player {
             const len = Math.min(G.world.raycast(from.clone().setY(from.y + 0.6), d, 12) - 0.6, 12);
             to = from.clone().addScaledVector(d, Math.max(len, 0));
           }
-          this.dash = { from, to, t: 0, dur: 0.11, target: t, kind: 'strike' };
+          this.dash = { from, to, t: 0, dur: 0.11, target: t, kind: 'strike', fin: this.chainStep('velo') };
           this.startAtk('strike', 0.25);
           G.audio.play('whoosh');
         }
@@ -971,11 +1062,14 @@ export class Player {
           this.faceAim(99, 1);
           const src = m.handWorld(1, new V3());
           const dir = this.aimFrom(src, new V3());
-          for (let k = -1; k <= 1; k++) {
-            const d = dir.clone().applyAxisAngle(UP, k * 0.07);
-            G.proj.spawn('shard', src, d.multiplyScalar(58), { owner: 'player', dmg: 16 });
+          // third volley in a row: SHARD STORM, a seven-shard fan
+          const fin = this.chainStep('shard'), n = fin ? 3 : 1;
+          for (let k = -n; k <= n; k++) {
+            const d = dir.clone().applyAxisAngle(UP, k * (fin ? 0.085 : 0.07));
+            G.proj.spawn('shard', src, d.multiplyScalar(58), { owner: 'player', dmg: fin ? 20 : 16 });
           }
           G.audio.play('shard');
+          if (fin) { this.cool('shard', 0.7); G.audio.play('crystal'); G.fx.emit('add', src, { count: 18, color: 0x5affa0, spread: 4, life: [0.2, 0.4], size: [0.08, 0.16], intensity: 2.5 }); }
         }
         if (R && this.ready('wall')) {
           this.cool('wall');
@@ -1032,7 +1126,13 @@ export class Player {
     const src = this.pos.clone().setY(this.pos.y + (h.kind === 'car' ? 4.4 : 2));
     const dir = this.aimFrom(src, new V3());
     if (h.kind === 'enemy') G.enemies.throwEnemy(h.ref, dir.multiplyScalar(32).add(new V3(0, 5, 0)));
-    else {
+    else if (h.kind === 'tree') {
+      // hurled end over end; projectiles.js keeps it spinning about its middle
+      const t = h.ref;
+      t.state = 'flying';
+      t.group.rotation.set(0, Math.atan2(dir.x, dir.z), 0, 'YXZ');
+      G.proj.spawn('tree', this.pos.clone().setY(this.pos.y + 3.6), dir.setY(Math.max(dir.y, -0.1)).normalize().multiplyScalar(28).add(new V3(0, 7, 0)), { owner: 'player', dmg: 70, tree: t, life: 6 });
+    } else {
       const car = h.ref;
       car.state = 'flying';
       G.proj.spawn('car', src, dir.multiplyScalar(30).add(new V3(0, 6, 0)), { owner: 'player', dmg: 90, car });
@@ -1040,6 +1140,45 @@ export class Player {
     this.held = null; st.holding = null;
     G.audio.play('throw');
     G.fx.shake(0.3);
+  }
+
+  // A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
+  // through the upper-left one, so wherever the animation puts his hands (resting over the
+  // shoulder, winding up, slamming down) the tree goes with them.
+  gripTree(t) {
+    const m = this.model, g = t.group;
+    m.root.updateMatrixWorld(true);
+    const hi = m.fistWorld(0, _v), lo = m.fistWorld(2, _v2);
+    // the trunk rests against the fists on the side away from his body, rather than running
+    // through their middles (it's thicker than his fist and would swallow it)
+    const out = _v3.subVectors(lo, this.pos).setY(0);
+    const axis = hi.sub(lo).normalize();
+    out.addScaledVector(axis, -out.dot(axis)).normalize();
+    g.quaternion.setFromUnitVectors(UP, axis);
+    g.position.copy(lo).addScaledVector(axis, -0.5).addScaledVector(out, 0.2); // a stub of trunk below the lower fist
+  }
+
+  // the swung tree hits the street where its crown comes down
+  treeImpact(t, fin) {
+    const g = t.group;
+    g.updateMatrixWorld(true);
+    const c = g.localToWorld(new V3(0, t.top * 0.85, 0));
+    c.y = G.world.groundY(c.x, c.z, this.pos.y + 1);
+    const n = G.enemies.aoe(c.clone().setY(c.y + 1), fin ? 5 : 3.4, fin ? 70 : 40, fin ? { knock: 22, up: 12, stun: 1.2 } : { knock: 16, up: 6, stun: 0.4 });
+    G.world.smash(c.clone().setY(c.y + 0.4), fin ? 3 : 1.8);
+    G.world.leafBurst(c.clone().setY(c.y + 1.5), fin ? 50 : 22);
+    G.fx.dust(c.clone().setY(c.y + 0.2), fin ? 22 : 10, fin ? 2.4 : 1.5, 0x6a5a44);
+    if (fin) { G.fx.decal('crater', c.x, c.z, 4.5, 30, undefined, 1, { y: c.y }); G.fx.ring(c.clone().setY(c.y + 0.3), 0xd8c8a0, 1, 7, 0.45, { intensity: 1 }); }
+    G.fx.shake(fin ? 0.7 : 0.35);
+    G.audio.play(n ? 'punch' : 'land');
+    if (fin) G.audio.play('crack');
+    // every blow splinters the trunk a little; it doesn't last forever
+    t.hp -= fin ? 2 : 1;
+    if (t.hp <= 0) {
+      G.world.splinter(t, c);
+      this.held = null; this.st.holding = null;
+      G.hud.toast('The tree splinters apart!', 1.2);
+    }
   }
 
   updateDash(dt) {
@@ -1060,6 +1199,15 @@ export class Player {
           G.enemies.damage(t, 26, { stun: 1.3, trip: 1.3, knock: dirFromYaw(this.facing, new V3()).multiplyScalar(6).setY(3) });
           G.fx.sparks(c, 0x9ad0ff, 14, 9);
           G.audio.play('punch');
+          if (d.fin) {
+            // RAZOR FLURRY: a dozen cuts in a blink on everything around the target
+            G.enemies.aoe(c, 5, 22, { exclude: t, stun: 1.5, knock: 4, up: 3 });
+            if (!t.dead) G.enemies.damage(t, 20, { stun: 1.5 });
+            for (let k = 0; k < 4; k++) G.fx.sparks(c.clone().add(new V3(rand(-2, 2), rand(-0.5, 1), rand(-2, 2))), 0x9ad0ff, 8, 8);
+            G.fx.ring(c.clone().setY(t.pos.y + 0.3), 0x5aa8ff, 0.5, 5.5, 0.35, { intensity: 1.4 });
+            G.fx.shake(0.3);
+            G.audio.play('whoosh');
+          }
         } else {
           t.tied = 6; t.stun = Math.max(t.stun, 6);
           G.enemies.damage(t, 10, {});
@@ -1087,6 +1235,7 @@ export class Player {
     this.speed = 32;
     const power = Math.min(v.t / 0.8, 1);
     G.enemies.vortexPull(v.c, 13, dt, power);
+    if ((this.vortexHitT -= dt) <= 0 && G.enemies.list.some((e) => e.lifted > 0)) { this.vortexHitT = 0.5; G.combo.hit(); }
     G.world.vortex(v.c, 14, dt);
     const fx = G.fx;
     for (let i = 0; i < 3; i++) {

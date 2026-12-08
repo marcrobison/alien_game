@@ -347,6 +347,8 @@ export class Enemies {
     if (e.boss) { if (o.stun) o.stun *= 0.15; if (o.knock) o.knock = o.knock.clone ? o.knock.clone().multiplyScalar(0.04) : o.knock; }
     // everything the player's alien does to robots charges the ultimate (not the ultimate itself)
     if (!o.noCharge) G.ult?.gain(Math.min(amt, e.hp) / 12);
+    // every distinct blow extends the combo; per-frame damage (heat ray, vortex, fire) is silent and doesn't
+    if (!o.silent) G.combo?.hit();
     e.hp -= amt;
     e.hitFlash = 0.1;
     if (o.knock && o.knock.isVector3 && !e.grabbed) e.kv.add(o.knock);
@@ -422,7 +424,7 @@ export class Enemies {
       if (e.type === 'rustmother') for (let k = 0; k < 5; k++) G.world.addZone('oil', e.pos.x + rand(-5, 5), e.pos.z + rand(-5, 5), 2.5, 30);
       G.hud.banner(`${e.bossName} DOWN`, `+${e.score.toLocaleString()}`, 2.5, '#39ff7a');
     }
-    G.score += e.score;
+    G.score += Math.round(e.score * (G.combo?.mult ?? 1));
     if (G.player.held?.ref === e) { G.player.held = null; G.player.st.holding = null; }
     this.scene.remove(e.root);
     this.list.splice(this.list.indexOf(e), 1);

@@ -18,6 +18,7 @@ import { Player, Crystals, FORMS } from './player.js';
 import { Watch } from './watch.js';
 import { Cutscene } from './cutscene.js';
 import { Ultimate } from './ultimate.js';
+import { Combo } from './combo.js';
 import { DIFFS, loadDifficulty, saveDifficulty } from './difficulty.js';
 import { V3, clamp, damp, dirFromYaw } from './util.js';
 
@@ -91,6 +92,7 @@ G.player = new Player(scene);
 G.watch = new Watch();
 G.cine = new Cutscene();
 G.ult = new Ultimate();
+G.combo = Combo.init();
 G.diff = DIFFS[loadDifficulty()];
 Input.init(canvas);
 G.hud.setForm('Kid', FORMS.boy.color);
@@ -228,6 +230,7 @@ G.gameOver = (won) => {
   $('overTitle').textContent = won ? 'CITY SAVED' : 'GAME OVER';
   $('overTitle').style.color = won ? '#39ff7a' : '#ff4a4a';
   $('overSub').textContent = won ? `All three bosses are scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
+  if (G.combo.best >= 5) $('overSub').textContent += ` · Best combo: ${G.combo.best} hits`;
   if (won) Sfx.play('victory');
 };
 $('restartBtn').addEventListener('click', () => location.reload());
@@ -354,6 +357,7 @@ function frame(now = performance.now()) {
       G.world.update(dt);
       G.fx.update(dt);
       G.ult.tick(dt);
+      G.combo.update(dt);
       G.hud.setScore(G.score);
       G.hud.update(rdt);
       updateCamera(rdt);

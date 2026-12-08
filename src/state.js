@@ -22,6 +22,7 @@ export const G = {
   score: 0,
   diff: null,        // difficulty preset (see difficulty.js)
   ult: null,         // ultimate meter + ultimate cutscenes (ultimate.js)
+  combo: null,       // hit-chain combo counter + score multiplier (combo.js)
 
   camYaw: Math.PI,
   camPitch: -0.22,
