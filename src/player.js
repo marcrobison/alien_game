@@ -175,7 +175,8 @@ export class Player {
   }
 
   // ------------------------------------------------------------------ transform / revert
-  transform(key) {
+  // cinematic: the transformation cutscene shows the form's name itself, so skip the banner
+  transform(key, { cinematic = false } = {}) {
     const old = this.models[this.form];
     if (this.form === 'boy') this.boyHp = this.hp;
     old.root.visible = false;
@@ -188,7 +189,9 @@ export class Player {
     this.invuln = 1.0;
     this.speed = Math.min(this.speed, FORMS[key].speed);
     const c = this.center();
-    G.fx.burst(c, 0x39ff7a, 0.3, this.height * 1.3, 0.75, 0.9, () => this.center());
+    // the cutscene camera is close, so its burst is smaller and quicker to keep the reveal readable
+    if (cinematic) G.fx.burst(c, 0x39ff7a, 0.3, this.height * 0.7, 0.4, 0.6, () => this.center());
+    else G.fx.burst(c, 0x39ff7a, 0.3, this.height * 1.3, 0.75, 0.9, () => this.center());
     G.fx.emit('add', c, { count: 70, color: 0x39ff7a, spread: 9, life: [0.4, 0.9], size: [0.1, 0.25], intensity: 2.5, drag: 2 });
     G.fx.ring(new V3(this.pos.x, 0.2, this.pos.z), 0x39ff7a, 0.5, 9, 0.6);
     G.fx.light(c, 0x39ff7a, 60, 25, 0.6);
@@ -197,7 +200,7 @@ export class Player {
     G.audio.play('transform');
     G.hud.setForm(FORMS[key].name, FORMS[key].color);
     G.hud.setAbilities(ABILITIES[key]);
-    G.hud.banner(FORMS[key].name.toUpperCase(), '', 1.4, FORMS[key].color);
+    if (!cinematic) G.hud.banner(FORMS[key].name.toUpperCase(), '', 1.4, FORMS[key].color);
     // signature entrances
     if (key === 'cinder') {
       this.flare = 1;
@@ -497,6 +500,7 @@ export class Player {
     const wst = G.watch.state;
     st.watchPose = damp(st.watchPose, wst === 'selecting' || wst === 'slamming' ? 1 : 0, 14, Math.max(dt, 0.004));
     st.dialUp = G.watch.dialUp;
+    st.sel = G.watch.sel;
     st.slam = wst === 'slamming' ? Math.min(1, G.watch.slamT / 0.12) : 0;
 
     // ---- animate model

@@ -5,6 +5,8 @@ import { G } from './state.js';
 import { emblemTexture, magmaTextures, rand, clamp, lerp } from './util.js';
 import { detailNormal, wornRoughness, eyeTexture } from './textures.js';
 import { sculpt, sphere, ellipsoid, cone, rbox, torus, union, sub, inter, mirrorX, bumpy, surfaceZ } from './sculpt.js';
+import { SIL } from './hud.js';
+import { FORM_ORDER } from './watch.js';
 
 // ---------------------------------------------------------------- helpers
 const std = (color, o = {}) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, ...o });
@@ -104,7 +106,35 @@ export function buildWatch() {
   const holo = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.42, 24, 1, true).rotateZ(Math.PI / 2), holoMat);
   holo.position.x = 0.26; holo.visible = false;
   dial.add(holo);
-  return { group: g, dial, faceMat, seamMat, holo, holoMat };
+  // the selected alien, projected as a scan-lined hologram at the top of the light cone
+  // (same silhouettes as the HUD dial); billboarded to the camera each frame
+  const silTex = {};
+  for (const k in SIL) silTex[k] = holoTexture(SIL[k]);
+  const silMat = new THREE.MeshBasicMaterial({ map: silTex.cinder, color: WATCH_GREEN.clone().multiplyScalar(1.5), transparent: true, opacity: 0.9,
+    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+  const sil = new THREE.Mesh(new THREE.PlaneGeometry(0.4, 0.5), silMat);
+  sil.position.x = 0.57; sil.visible = false; sil.castShadow = false;
+  dial.add(sil);
+  return { group: g, dial, faceMat, seamMat, holo, holoMat, sil, silMat, silTex };
+}
+
+// White silhouette with scan lines on a transparent canvas, tinted green by the material.
+function holoTexture(svg) {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 160;
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const img = new Image();
+  img.onload = () => {
+    const g = c.getContext('2d');
+    g.drawImage(img, 14, 8, 100, 124 * (100 / 100));
+    g.globalCompositeOperation = 'destination-out';
+    g.fillStyle = 'rgba(0,0,0,0.55)';
+    for (let y = 0; y < c.height; y += 4) g.fillRect(0, y, c.width, 2);
+    tex.needsUpdate = true;
+  };
+  img.src = 'data:image/svg+xml;utf8,' + encodeURIComponent(svg.replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="124" fill="#ffffff" '));
+  return tex;
 }
 
 // ---------------------------------------------------------------- shared walk
@@ -115,6 +145,8 @@ function walk(r, st, dt, freq, legAmp, armAmp) {
   return { s, b, c: Math.cos(r.phase), legA: s * legAmp * b, armA: s * armAmp * b };
 }
 const pulse = (t) => Math.sin(Math.PI * clamp(t, 0, 1));
+// smoothstep from a to b, for timing the transformation-cutscene poses (st.intro = seconds since the swap)
+const ss = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 
 // ================================================================= THE KID
 export function buildBoy() {
@@ -240,7 +272,44 @@ export function buildBoy() {
   watch.group.scale.setScalar(0.85);
   elbows[0].add(watch.group);
 
-  const r = { phase: 0 };
+  // ---- watch pose, solved once in torso space. Left forearm held across the chest with the
+  // watch face turned up toward his eyes; the right palm either hovers beside the popped dial
+  // or is pressed flat on its face (the slam). Each limb is aimed with quaternions so the
+  // forearm roll is exact: the dial sits on the forearm's local +x, the right palm faces its +x.
+  const WP = (() => {
+    const v = (x, y, z) => new THREE.Vector3(x, y, z);
+    const DOWN = v(0, -1, 0), L1 = 0.26, L2 = 0.275;
+    const basisQ = (X, Y) => new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(X, Y, X.clone().cross(Y)));
+    const ortho = (a, b) => a.clone().addScaledVector(b, -a.dot(b)).normalize();
+    // left: upper arm forward and down, forearm pointing across to his right
+    const d1 = v(0.12, -0.62, 0.78).normalize();
+    const d2 = v(-0.95, 0.1, 0.25).normalize();
+    const n = ortho(v(0, 1, 0.05), d2); // the watch face's normal: straight up
+    const qA0 = new THREE.Quaternion().setFromUnitVectors(DOWN, d1);
+    const qF0 = basisQ(n, d2.clone().negate());
+    const qE0 = qA0.clone().invert().multiply(qF0);
+    const face = arms[0].position.clone().addScaledVector(d1, L1).add(v(0.085, -0.17, 0.003).applyQuaternion(qF0));
+    // right: two-bone IK to a palm target, palm facing down onto the face
+    const S1 = arms[1].position.clone(), pole = v(-1, -0.6, -0.1).normalize();
+    const reach = (T) => {
+      const D = T.clone().sub(S1), dist = Math.min(D.length(), L1 + L2 - 1e-3);
+      D.normalize();
+      const a = (L1 * L1 - L2 * L2 + dist * dist) / (2 * dist), h = Math.sqrt(Math.max(0, L1 * L1 - a * a));
+      const elbow = S1.clone().addScaledVector(D, a).addScaledVector(ortho(pole, D), h);
+      const d3 = elbow.clone().sub(S1).normalize(), d4 = T.clone().sub(elbow).normalize();
+      const qA = new THREE.Quaternion().setFromUnitVectors(DOWN, d3);
+      const qF = basisQ(ortho(n.clone().negate(), d4), d4.clone().negate());
+      return { qA, qE: qA.clone().invert().multiply(qF) };
+    };
+    return {
+      qA0, qE0,
+      hover: reach(face.clone().addScaledVector(n, 0.13).add(v(-0.17, 0, 0.07))),
+      press: reach(face.clone().addScaledVector(n, 0.045)),
+    };
+  })();
+  const _qa = new THREE.Quaternion(), _qe = new THREE.Quaternion(), _qw = new THREE.Quaternion();
+
+  const r = { phase: 0, dialRot: 0 };
   return {
     key: 'boy', root, body, watch, emblems: [watch.faceMat], height: 1.5,
     anim(st, dt) {
@@ -268,18 +337,34 @@ export function buildBoy() {
         elbows[1].rotation.x = -0.9 * (1 - p) - 0.05;
         torso.rotation.y = -0.4 * p;
       } else torso.rotation.y = 0;
-      // looking at / slamming the watch
+      // looking at the watch: face up in front of his chest, right hand beside the dial,
+      // then driving down flat onto it for the slam (st.slam 0 → 1)
       if (st.watchPose > 0) {
         const k = st.watchPose;
-        arms[0].rotation.set(lerp(arms[0].rotation.x, -1.2, k), lerp(0, 0.35, k), lerp(0.1, -0.55, k));
-        elbows[0].rotation.set(lerp(elb, -1.1, k), 0, 0);
-        head.rotation.x = 0.35 * k;
-        if (st.slam > 0) { arms[1].rotation.set(-1.15 * st.slam, 0, 0.75 * st.slam); elbows[1].rotation.x = -0.9 * st.slam; }
+        arms[0].quaternion.slerp(WP.qA0, k);
+        elbows[0].quaternion.slerp(WP.qE0, k);
+        _qa.slerpQuaternions(WP.hover.qA, WP.press.qA, st.slam || 0);
+        _qe.slerpQuaternions(WP.hover.qE, WP.press.qE, st.slam || 0);
+        arms[1].quaternion.slerp(_qa, k);
+        elbows[1].quaternion.slerp(_qe, k);
+        head.rotation.x = 0.42 * k;
       } else head.rotation.x = 0;
-      // dial pop
-      watch.dial.position.x = 0.07 + st.dialUp * 0.035;
-      watch.holo.visible = st.dialUp > 0.5;
-      if (watch.holo.visible) { watch.holo.scale.setScalar(0.8 + Math.sin(st.t * 10) * 0.08); watch.holoMat.opacity = 0.18 + Math.sin(st.t * 23) * 0.05; }
+      // dial pops up off the watch and turns with the selection (a quarter turn per alien)
+      watch.dial.position.x = 0.07 + st.dialUp * 0.04;
+      r.dialRot = lerp(r.dialRot, (st.sel || 0) * Math.PI / 2, 1 - Math.exp(-dt * 18));
+      watch.dial.rotation.x = r.dialRot;
+      watch.holo.visible = watch.sil.visible = st.dialUp > 0.5;
+      if (watch.holo.visible) {
+        watch.holo.scale.set(1, 0.55 + Math.sin(st.t * 10) * 0.05, 0.55 + Math.sin(st.t * 10) * 0.05);
+        watch.holoMat.opacity = 0.18 + Math.sin(st.t * 23) * 0.05;
+        // hologram of the selected alien, upright and facing the camera
+        const key = FORM_ORDER[st.sel || 0];
+        if (watch.silMat.map !== watch.silTex[key]) watch.silMat.map = watch.silTex[key];
+        watch.silMat.opacity = 0.75 + Math.sin(st.t * 31) * 0.12 + (Math.random() < 0.04 ? -0.4 : 0);
+        watch.sil.scale.setScalar(Math.min(1, (st.dialUp - 0.5) * 2.5));
+        watch.dial.getWorldQuaternion(_qw);
+        watch.sil.quaternion.copy(_qw.invert().multiply(G.camera.quaternion));
+      }
     },
   };
 }
@@ -391,6 +476,22 @@ export function buildCinderskull() {
         for (let i = 0; i < 2; i++) { arms[i].A.rotation.set(-0.3 * p, 0, (i ? -1 : 1) * 1.4 * p); }
         torso.rotation.x = -0.25 * p;
       } else torso.rotation.y = 0;
+      // transformation cutscene: hunched over in the green glow, then rears back, flings his
+      // arms wide and roars fire (the flame head is driven through st.flare)
+      r.roar = 0;
+      if (st.intro != null) {
+        const u = st.intro, g = 1 - ss(0.2, 0.8, u);
+        const rr = r.roar = ss(0.7, 0.95, u) * (1 - ss(2.0, 2.6, u));
+        hips.position.y -= 0.08 * g;
+        torso.rotation.x += 0.5 * g - 0.3 * rr;
+        for (let i = 0; i < 2; i++) {
+          const out = i ? -1 : 1;
+          arms[i].A.rotation.x += -1.2 * g - 0.5 * rr;
+          arms[i].A.rotation.z += -out * 0.5 * g + out * 1.35 * rr;
+          arms[i].E.rotation.x += -1.1 * g - 0.2 * rr;
+        }
+        head.rotation.x = 0.35 * g - 0.5 * rr;
+      }
       // flame head: calm = low pilot light; angry = tall & bright
       const flare = clamp(st.flare, 0, 1) * (1 - soak * 0.7);
       const base = 0.45 + flare * 1.05;
@@ -405,6 +506,7 @@ export function buildCinderskull() {
       coreMat.emissive.setRGB(0.95 * bright, (0.34 + flare * 0.25) * bright, 0.07 * bright);
       core.scale.set(1, 1 + Math.sin(st.t * 20) * 0.02, 1);
       mouth.scale.y = 0.6 + Math.abs(Math.sin(st.t * 9)) * 1.4 * (0.4 + flare);
+      if (r.roar) mouth.scale.y = lerp(mouth.scale.y, 5.5, r.roar);
       for (const e of eyes) e.scale.y = 0.42 - flare * 0.1;
       // body embers
       rock.emissiveIntensity = (1.5 + Math.sin(st.t * 3) * 0.25 + flare * 0.6) * (1 - soak * 0.88);
@@ -550,6 +652,29 @@ export function buildQuadbrute() {
       if (atk === 'throw') {
         for (const a of arms) { a.A.rotation.set(-2.6 + 1.6 * st.atkT, 0, a.rest); a.E.rotation.x = 0; }
       }
+      // transformation cutscene: hunched, then rears up flexing all four arms with a bellow,
+      // then swings them round in front for a thunderclap
+      if (st.intro != null) {
+        const u = st.intro, g = 1 - ss(0.15, 0.65, u);
+        const flex = ss(0.6, 0.85, u) * (1 - ss(1.35, 1.5, u));
+        const clap = ss(1.35, 1.5, u) * (1 - ss(2.2, 2.75, u));
+        const open = 1 - ss(1.5, 1.64, u);
+        torso.rotation.x += 0.4 * g - 0.22 * flex + 0.1 * clap;
+        hips.position.y -= 0.12 * g;
+        head.rotation.x = 0.3 * g - 0.5 * flex;
+        arms.forEach((a, i) => {
+          const up = i < 2;
+          a.A.rotation.x += -0.35 * g + (up ? -0.2 : -0.6) * flex;
+          a.A.rotation.z += a.s * (up ? 1.9 : 0.9) * flex;
+          a.E.rotation.x += (up ? -1.5 : -1.2) * flex;
+          if (clap > 0) {
+            a.A.rotation.x = lerp(a.A.rotation.x, up ? -1.45 : -1.2, clap);
+            a.A.rotation.y = lerp(a.A.rotation.y, a.s * (0.2 - open), clap);
+            a.A.rotation.z = lerp(a.A.rotation.z, a.rest * 0.3, clap);
+            a.E.rotation.x = lerp(a.E.rotation.x, -0.15, clap);
+          }
+        });
+      }
     },
   };
 }
@@ -673,6 +798,27 @@ export function buildVelocirazor() {
       visor.rotation.x = -1.1 * (1 - r.visor);
       visor.position.y = 0.12 + (1 - r.visor) * 0.03;
       head.rotation.x = -0.45 - lean * 0.35;
+      // transformation cutscene: coiled low, a blur-spin on the spot, a skid to a stop facing
+      // the camera, visor snaps down and he screeches with claws out
+      if (st.intro != null) {
+        const u = st.intro, g = 1 - ss(0.15, 0.6, u);
+        const spin = ss(0.6, 1.0, u);
+        const rr = ss(1.0, 1.12, u) * (1 - ss(1.9, 2.4, u));
+        const v = ss(1.0, 1.1, u);
+        body.rotation.y = (spin * Math.PI * 2) % (Math.PI * 2);
+        if (spin > 0 && spin < 1) r.roll += dt * 40;
+        hips.position.y -= 0.06 * g;
+        torso.rotation.x += 0.35 * g - 0.3 * rr;
+        head.rotation.x += -0.55 * rr;
+        neck.rotation.y *= 1 - ss(0, 0.3, u) * (1 - ss(2.0, 2.4, u));
+        for (const l of legs) { l.L.rotation.x += -0.35 * g; l.K.rotation.x += 0.7 * g; }
+        arms[0].rotation.x += 0.8 * g - 0.9 * rr; arms[0].rotation.z += 0.7 * rr;
+        arms[1].rotation.x += 0.8 * g - 0.9 * rr; arms[1].rotation.z -= 0.7 * rr;
+        tail.forEach((seg, k) => { seg.rotation.y += Math.sin(u * 14 - k * 0.8) * 0.35 * rr; seg.rotation.x -= 0.12 * rr; });
+        r.visor = v;
+        visor.rotation.x = -1.1 * (1 - v);
+        visor.position.y = 0.12 + (1 - v) * 0.03;
+      }
     },
   };
 }
@@ -849,6 +995,23 @@ export function buildShardjaw() {
       if (st.prism) {
         for (const a of arms) { a.A.rotation.set(-1.35, a.s * -0.6, a.s * -0.3); a.E.rotation.x = -1.2; }
       }
+      // transformation cutscene: hunched, gauntlets clang together in front, then he throws
+      // his arms wide, the crest fins flare, the blade grows and every facet blazes
+      let introGlow = 0;
+      if (st.intro != null) {
+        const u = st.intro, g = 1 - ss(0.15, 0.7, u);
+        const clang = ss(0.55, 0.76, u) * (1 - ss(0.92, 1.08, u));
+        const rr = introGlow = ss(0.95, 1.15, u) * (1 - ss(2.0, 2.6, u));
+        torso.rotation.x += 0.35 * g + 0.12 * clang - 0.2 * rr;
+        head.rotation.x = 0.3 * g - 0.45 * rr;
+        for (const a of arms) {
+          a.A.rotation.x += -0.5 * g - 1.45 * clang - 0.35 * rr;
+          a.A.rotation.z += -a.s * 0.55 * clang + a.s * 1.25 * rr;
+          a.E.rotation.x += -0.8 * g - 0.3 * clang - 0.5 * rr;
+        }
+        for (const c of crest) c.scale.setScalar(1 + 0.5 * rr);
+        bladeT = Math.max(bladeT, rr);
+      }
       blade.visible = bladeT > 0.02; blade.scale.y = lerp(blade.scale.y, bladeT * 4, 1 - Math.exp(-dt * 20));
       hammer.visible = hamT > 0 || hammer.scale.x > 0.02;
       hammer.scale.setScalar(lerp(hammer.scale.x, hamT, 1 - Math.exp(-dt * (hamT ? 18 : 8))));
@@ -857,7 +1020,7 @@ export function buildShardjaw() {
       crackMat.opacity = clamp(ck * 1.6, 0, 1);
       cracks.forEach((c, i) => { c.visible = ck > i / cracks.length * 0.9; });
       crest.forEach((c, i) => { c.visible = !(st.crestBroken > i); });
-      const glow = 0.9 + (st.prism ? 1.4 + Math.sin(st.t * 20) * 0.3 : 0) + Math.sin(st.t * 1.5) * 0.12;
+      const glow = (0.9 + (st.prism ? 1.4 + Math.sin(st.t * 20) * 0.3 : 0) + Math.sin(st.t * 1.5) * 0.12) * (1 + 1.1 * introGlow);
       crystal.emissiveIntensity = glow; crystalDeep.emissiveIntensity = glow;
       seamMat.color.setRGB(0.25 * glow, 2.1 * glow, 1.45 * glow);
       coreMat.color.setRGB(0.09 * glow, 0.8 * glow, 0.55 * glow);

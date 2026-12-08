@@ -16,6 +16,7 @@ import { Projectiles } from './projectiles.js';
 import { Enemies } from './enemies.js';
 import { Player, Crystals, FORMS } from './player.js';
 import { Watch } from './watch.js';
+import { Cutscene } from './cutscene.js';
 import { V3, clamp, damp, dirFromYaw } from './util.js';
 
 const canvas = document.getElementById('game');
@@ -86,6 +87,7 @@ G.crystals = new Crystals(scene);
 G.enemies = new Enemies(scene);
 G.player = new Player(scene);
 G.watch = new Watch();
+G.cine = new Cutscene();
 Input.init(canvas);
 G.hud.setForm('Kid', FORMS.boy.color);
 G.hud.setAbilities([{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }]);
@@ -288,15 +290,27 @@ function frame(now = performance.now()) {
     const dt = rdt * G.timeScale;
     G.time += dt;
     if (!G.over) G.watch.update(dt, rdt);
-    G.player.update(dt);
-    G.enemies.update(dt);
-    G.proj.update(dt);
-    G.crystals.update(dt);
-    G.world.update(dt);
-    G.fx.update(dt);
-    G.hud.setScore(G.score);
-    G.hud.update(rdt);
-    updateCamera(rdt);
+    if (G.cine.active) {
+      // transformation cutscene: robots and projectiles hold still, effects keep playing
+      G.cine.update(rdt);
+      G.crystals.update(rdt);
+      G.world.update(rdt);
+      G.fx.update(rdt);
+      G.hud.update(rdt);
+      Input.dx = Input.dy = 0;
+      updateCamera(rdt);
+      G.cine.camera(camera);
+    } else {
+      G.player.update(dt);
+      G.enemies.update(dt);
+      G.proj.update(dt);
+      G.crystals.update(dt);
+      G.world.update(dt);
+      G.fx.update(dt);
+      G.hud.setScore(G.score);
+      G.hud.update(rdt);
+      updateCamera(rdt);
+    }
   } else if (!G.running) {
     attractT += rdt;
     G.time += rdt;
@@ -314,6 +328,9 @@ function frame(now = performance.now()) {
   Input.endFrame();
 }
 frame();
+
+// dev tool: ?capture records each alien's transformation cutscene as a GIF
+if (new URLSearchParams(location.search).has('capture')) import('./capture.js');
 
 // debug handle
 window.G = G;

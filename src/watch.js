@@ -6,7 +6,7 @@ import { pick } from './util.js';
 export const FORM_ORDER = ['cinder', 'quad', 'velo', 'shard'];
 const GREEN = new THREE.Color(0x39ff7a), RED = new THREE.Color(0xff3030), YELLOW = new THREE.Color(0xffb020);
 
-// The device's state machine: ready → selecting (dial up) → slam → active → warning → recharge → ready
+// The device's state machine: ready → selecting (dial up) → slam → cutscene → active → warning → recharge → ready
 export class Watch {
   constructor() {
     this.state = 'ready';
@@ -51,7 +51,7 @@ export class Watch {
   slam() {
     this.state = 'slamming';
     this.slamT = 0;
-    G.audio.play('slam');
+    if (!G.cine) G.audio.play('slam'); // the cutscene plays it when his palm hits the dial
     G.hud.showSelector(false);
     let form = FORM_ORDER[this.sel];
     if (Math.random() < 0.08) {
@@ -88,12 +88,18 @@ export class Watch {
       }
       case 'slamming':
         this.slamT += rdt;
-        if (this.slamT >= 0.16 && this.pending) {
+        // with the cutscene, the slam itself is shown in it, so it starts straight away
+        if ((G.cine || this.slamT >= 0.16) && this.pending) {
           const f = this.pending; this.pending = null;
-          P.transform(f);
-          this.state = 'active';
-          this.timeLeft = this.duration;
-          if (this.pendingToast) { G.hud.toast(this.pendingToast, 2.6); this.pendingToast = null; }
+          const begin = () => {
+            this.state = 'active';
+            this.timeLeft = this.duration;
+            if (this.pendingToast) { G.hud.toast(this.pendingToast, 2.6); this.pendingToast = null; }
+          };
+          // the transformation cutscene swaps the model itself and hands control back when it ends;
+          // the timer doesn't start until then
+          if (G.cine) { this.state = 'cutscene'; G.cine.start(f, begin); }
+          else { P.transform(f); begin(); }
         }
         break;
       case 'active':

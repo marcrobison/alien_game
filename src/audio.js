@@ -128,6 +128,26 @@ export const Sfx = {
       case 'wave': [392, 523, 659, 784].forEach((f, i) => T(f, { type: 'triangle', dur: 0.3, vol: 0.09, delay: i * 0.09 })); break;
       case 'victory': [523, 659, 784, 1046, 784, 1046].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.1, delay: i * 0.12 })); break;
       case 'tie': T(1000, { type: 'triangle', f2: 2000, dur: 0.25, vol: 0.07 }); break;
+      // transformation cutscene
+      case 'charge': T(220, { type: 'sawtooth', f2: 1400, dur: 0.6, vol: 0.06, attack: 0.05 }); N({ type: 'bandpass', f: 600, f2: 4000, dur: 0.6, vol: 0.12, q: 2, attack: 0.05 }); break;
+      case 'roarCinder':
+        N({ f: 300, f2: 1200, dur: 1.3, vol: 0.55, attack: 0.12 });
+        T(95, { type: 'sawtooth', f2: 62, dur: 1.2, vol: 0.14, attack: 0.08 }); T(142, { type: 'sawtooth', f2: 90, dur: 1.1, vol: 0.08, attack: 0.08 });
+        N({ type: 'highpass', f: 2500, dur: 1.0, vol: 0.08, delay: 0.1 });
+        break;
+      case 'roarQuad':
+        T(70, { type: 'sawtooth', f2: 48, dur: 1.4, vol: 0.2, attack: 0.1 }); T(105, { type: 'square', f2: 72, dur: 1.3, vol: 0.06, attack: 0.1 });
+        N({ f: 260, f2: 520, dur: 1.4, vol: 0.6, attack: 0.15 });
+        break;
+      case 'screech':
+        T(1100, { type: 'sawtooth', f2: 2600, dur: 0.45, vol: 0.06, attack: 0.02 }); T(1650, { type: 'square', f2: 3300, dur: 0.38, vol: 0.03 });
+        N({ type: 'bandpass', f: 2400, f2: 5200, dur: 0.5, vol: 0.18, q: 3 });
+        break;
+      case 'roarShard':
+        [1760, 1320, 990, 660].forEach((f, i) => T(f, { type: 'triangle', f2: f * 0.7, dur: 0.9, vol: 0.05, delay: i * 0.04 }));
+        T(110, { type: 'sawtooth', f2: 75, dur: 1.1, vol: 0.1, attack: 0.08 });
+        N({ type: 'bandpass', f: 1800, f2: 600, dur: 1.0, vol: 0.2, q: 1.5 });
+        break;
     }
   },
 };
