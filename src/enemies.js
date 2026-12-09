@@ -743,8 +743,10 @@ export class Enemies {
     e.thrown = false; e.fallDmg = false;
     e.kv.set(0, 0, 0);
     e.stun = Math.max(e.stun, 1);
-    if (wasThrown) this.aoe(c, 3.5, 30, { exclude: e, knock: 8, up: 4 });
-    this.damage(e, wasThrown ? 50 : 15, {});
+    // (e.dropDmg: dropped from a height by Cinderskull's Sky Carry: the fall's damage, by height)
+    const drop = e.dropDmg; e.dropDmg = undefined;
+    if (wasThrown && drop == null) this.aoe(c, 3.5, 30, { exclude: e, knock: 8, up: 4 });
+    this.damage(e, drop ?? (wasThrown ? 50 : 15), {});
   }
 
   think(e, dt, dist, toP) {

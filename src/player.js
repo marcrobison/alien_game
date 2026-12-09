@@ -16,12 +16,12 @@ export const FORMS = {
 
 const ABILITIES = {
   boy: [{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }],
-  cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
+  cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'SPACE by foe', name: 'Sky Carry (RMB drops)', id: 'carry' }, { key: 'SHIFT', name: 'Hellfire Tackle', id: 'tackle' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE (hold)', name: 'Charged Leap', id: 'leap' }, { key: 'LEAP INTO', name: 'Skyhook', id: 'skyhook' }, { key: 'SHIFT (air)', name: 'Plunge', id: 'plunge' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Vortex', id: 'vortex' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   shard: [{ key: 'LMB', name: 'Shard Volley', id: 'shard' }, { key: 'RMB', name: 'Crystal Wall', id: 'wall' }, { key: 'E', name: 'Crystal Cage', id: 'cage' }, { key: 'F', name: 'Crystal Hammer', id: 'hammer' }, { key: 'SHIFT (hold)', name: 'Prism Stance', id: 'prism' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
 };
-const CDMAX = { skyhook: 4, fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2 };
+const CDMAX = { skyhook: 4, fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2, tackle: 10, carry: 3 };
 
 const GRAV = 30;
 // Basic-attack chains: attack again within CHAIN_GAP seconds of the last one to advance the
@@ -114,6 +114,14 @@ export function layPose(m, pos, yaw, a) {
   m.root.position.set(pos.x, pos.y + a * 0.3, pos.z);
 }
 const DAZE = 1.3; // (seconds flat on his back after a Skyhook slam)
+
+// Cinderskull's grabs (Player.cgStart). CG: each one's number in st.cg (sent on, so his victim's
+// machine knows which it's caught in). CARRY: Sky Carry's reach (m), how long his grip holds (s),
+// and how much each blow from what he carries takes off it (s). TACKLE: speed, range, reach.
+const CG = { tackle: 1, carry: 2 };
+const SKYC = { reach: 3.2, grip: 4.5, rise: 6.5, perM: 3, hit: 0.3 };
+const TACKLE = { reach: 3.4, speed: 42, range: 75, dmg: 120, dmgR: 80 };
+const _ce = new THREE.Euler(), _cs = new V3(), _cv = new V3(), _cv2 = new V3(), _cv3 = new V3();
 
 // A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
 // through the upper-left one, so wherever the animation puts his hands (resting over the
@@ -287,6 +295,7 @@ export class Player {
     this.flying = false; this.combo = 0; this.throwHand = 0; this.heatTick = 0; this.meltDecal = null; this.stepTick = 0; this.skidT = 0;
     this.cling = null; this.clingCd = 0; this.plunge = false; this.leapAim = false; this.leapCharge = 0;
     this.skyhook = null; this.leapExact = false;
+    if (this.cgrab) this.cgEnd();
     if (this.arc) this.hideLeap();
     this.st.atk = null; this.st.holding = null; this.st.soak = 0; this.st.cracks = 0; this.st.crestBroken = 0; this.st.prism = false;
     this.st.cling = 0; this.st.plunge = 0;
@@ -523,8 +532,9 @@ export class Player {
 
     this.updateAim();
     const watchBusy = G.watch.state === 'selecting' || G.watch.state === 'slamming';
-    // (the Skyhook's cutscene, or in one's fists or just slammed by one: hands off)
-    const helpless = !!this.carried || this.dazed > 0;
+    // (the Skyhook's cutscene, or in one's fists or just slammed by one: hands off; mid-way through
+    // Cinderskull's tackle, the move steers him)
+    const helpless = !!this.carried || this.dazed > 0 || this.cgrab?.move === 'tackle';
     const canAct = !watchBusy && !G.over && !G.skycut?.active && !helpless;
 
     // ---- input direction relative to camera
@@ -619,8 +629,12 @@ export class Player {
     }
 
     // ---- vertical & collisions (on a wall, updateCling has already put him where he hangs; in a
-    // Quadbrute's fists, updateCarried puts him there)
-    if (this.carried) this.updateCarried(dt);
+    // Quadbrute's fists, updateCarried puts him there; Cinderskull's tackle: updateTackle moves him;
+    // in another Cinderskull's grip, updateGrip puts him where that machine says)
+    if (this.cgrab && (this.carried || this.thrown)) this.cgEnd(); // (caught himself: his own move is off)
+    if (this.cgrab?.move === 'tackle') this.updateTackle(dt);
+    else if (this.carried?.grip) this.updateGrip(dt);
+    else if (this.carried) this.updateCarried(dt);
     else if (!this.cling) {
       let grav = GRAV;
       if (this.wallRun) {
@@ -643,6 +657,7 @@ export class Player {
       if (this.form === 'quad') this.trySkyhook();
     }
     if (this.pos.y > 80) { this.pos.y = 80; this.vel.y = Math.min(this.vel.y, 0); }
+    if (this.cgrab?.move === 'carry') this.updateCarry(dt); // (Sky Carry: what he carries, after he's moved)
 
     // ---- environment
     this.environment(dt, zone, onWaterSurface);
@@ -682,6 +697,7 @@ export class Player {
     if (onWaterSurface && !(this.form === 'velo' && this.speed > 18)) m.root.position.y -= this.form === 'quad' ? 0.25 : 0.4;
     m.root.rotation.y = this.facing;
     if (this.skyhook) { this.skyhook.tg += dt; this.skyhookPose(m); }
+    else if (this.cgrab?.move === 'tackle') this.cgPose(m);
     else if (this.carried) { m.root.position.copy(CARRY.root); m.root.quaternion.copy(CARRY.q); }
     else if (this.dazed > 0) {
       // knocked flat almost at once, then picking himself up over the last moment
@@ -1407,8 +1423,17 @@ export class Player {
   // ...and its machine says it landed: driven into the street at p
   slammed(p) {
     if (!this.carried) return;
+    const tackled = !!this.carried.grip;
     this.carried = null;
     G.skycut.slam(true);
+    if (tackled) {
+      // Cinderskull's Hellfire Tackle: slammed into the wall in a ball of fire, in slow motion
+      G.fx.explosion(_v.set(p[0], p[1] + 1, p[2]), 1.6);
+      G.fx.sparks(_v, 0xffc060, 16, 10);
+      G.slowmo = { k: 0.12, hold: 0.45, ease: 0.7 };
+      G.hud.banner('HELLFIRE TACKLE!', 'Slammed into the wall', 1.6, '#ff8a2a');
+      G.audio.play('explode');
+    }
     this.pos.set(p[0], G.world.groundY(p[0], p[2], p[1] + 1), p[2]);
     G.world.resolveCircle(this.pos, this.radius, G.crystals.colliders());
     this.pos.y = G.world.groundY(this.pos.x, this.pos.z, this.pos.y + 1);
@@ -1417,6 +1442,383 @@ export class Player {
     G.fx.shake(1.6);
     G.audio.play('land'); G.audio.play('punch');
     G.hud.flash('#ffffff', 0.4, 0.3);
+  }
+
+  // ------------------------------------------------------------------ Cinderskull's grabs
+  // Two ways he takes hold of someone (this.cgrab is the one in progress; g.e who, g.rival whether
+  // that's another player):
+  //   Sky Carry (his flight: SPACE with someone right in front of him): he takes off with them in
+  //     his arms and steers as usual. RMB lets go, or his grip gives out (SKYC.grip seconds, less
+  //     each time what he carries hits him: updateCarry), and they fall; the drop hurts by height.
+  //   Hellfire Tackle (SHIFT, close and looking at someone): drags them sideways, very fast, along
+  //     where the camera looks (updateTackle), up to TACKLE.range metres. As they are about to meet
+  //     something solid (not a tree) he lets go and they slam into it and explode in fire: that
+  //     explosion alone is in slow motion (G.slowmo). No wall by max range: they explode there.
+  // g.vc is the middle of what he has hold of, turned g.vp/g.vw/g.vr; cgPlace puts it there. A
+  // robot is put there directly. Another player's stand-in is too, on this screen, and that
+  // player's own machine is told he's caught (G.mp.cgrab) and from then on puts him there itself
+  // from the numbers sent in st (cgx..cgr: updateGrip), so every screen agrees. It ends with a
+  // 'hookslam' (the tackle's blast) or a 'throw' (Sky Carry lets go: his machine deals the fall).
+
+  // can his grabs take hold of it? (robots but no bosses; another player who isn't down or already
+  // in someone's grip)
+  cgrabbable(e) {
+    if (e.dead || e.grabbed || e.thrown) return false;
+    if (e.rival != null) { const r = G.mp?.remotes.get(e.rival); return !!r && r.seen && !r.down && !r.carried; }
+    return !e.boss;
+  }
+  // who is right in front of him: within reach (m, from his body) and toward where the camera
+  // looks (cos of the angle, flat), or under the crosshair; the best placed one
+  cgFront(reach, cos) {
+    const E = G.enemies, W = G.world, me = this.center(_cv3), look = dirFromYaw(G.camYaw, _cv2), at = this.aim.target;
+    let best = null, bs = Infinity;
+    for (const e of E.list) {
+      if (!this.cgrabbable(e)) continue;
+      const c = E.center(e, _cv), dx = c.x - me.x, dz = c.z - me.z, h = Math.hypot(dx, dz), d = h - e.radius - this.radius;
+      if (d > reach || Math.abs(c.y - me.y) > 2.4) continue;
+      const ahead = h < 0.3 ? 1 : (dx * look.x + dz * look.z) / h;
+      if (e !== at && ahead < cos) continue;
+      if (h > 1 && W.lineBlocked(me, c)) continue;
+      const s = d - ahead * 2 - (e === at ? 1.5 : 0);
+      if (s < bs) { bs = s; best = e; }
+    }
+    return best;
+  }
+  // SPACE, from his flight: someone right in front of him is taken along
+  tryCarry() {
+    if (this.cgrab || this.soak >= 0.85 || this.grounded > 0 || !this.ready('carry')) return false;
+    const e = this.cgFront(SKYC.reach, 0.55);
+    if (!e) return false;
+    this.cgStart('carry', e);
+    return true;
+  }
+  // SHIFT: someone close, and looked straight at
+  tryTackle() {
+    if (this.cgrab || !this.ready('tackle')) return;
+    const e = this.cgFront(TACKLE.reach, 0.85);
+    if (!e) { this.cool('tackle', 1); G.hud.toast('Hellfire Tackle: get close and look straight at someone', 1.4); return; }
+    this.cool('tackle');
+    this.cgStart('tackle', e);
+  }
+
+  cgStart(move, e) {
+    const E = G.enemies, rival = e.rival != null, carry = move === 'carry';
+    E.damage(e, carry ? 6 : 12, { stun: 2 });
+    if (e.dead) return; // (the blow alone finished it)
+    this.raying = false; this.rayMesh.visible = false; this.charging = 0;
+    this.knockV.set(0, 0, 0);
+    const d = _cv.subVectors(e.pos, this.pos);
+    if (Math.hypot(d.x, d.z) > 0.01) this.facing = Math.atan2(d.x, d.z);
+    if (!carry) { this.stopLoops(); this.moveYaw = this.facing = G.camYaw; this.speed = 0; this.vel.set(0, 0, 0); }
+    const g = this.cgrab = {
+      move, e, rival, drive: true, pin: rival ? e : null, t: 0, grip: SKYC.grip, chip: 0.6, lastFight: -9,
+      yaw: this.facing, dist: 0, v: 0, ph: 'drag', tick: 0, arms: carry ? 1 : 2,
+      vc: new V3(), vp: 0, vw: this.facing, vr: 0,
+    };
+    if (rival) G.mp?.cgrab(e.rival, move);
+    else { E.grab(e); this.held = { kind: 'enemy', ref: e }; }
+    if (carry) {
+      this.cool('carry');
+      this.vel.y = Math.max(this.vel.y, 5); this.onGround = false;
+      this.cgHold(this.facing, g.vc);
+      G.hud.toast('Sky Carry! Hold SPACE to climb, RMB lets go', 2);
+    } else this.cgTackleSpot(g);
+    this.st.cg = CG[move]; this.st.cgph = 0;
+    this.cgPlace();
+    this.st.cgA = g.arms;
+    this.flare = 1;
+    G.audio.play('grab'); G.audio.play('whoosh');
+    if (!carry) G.audio.play('fireball');
+    G.fx.emit('add', this.center(), { count: 24, color: 0xff7a20, spread: 5, life: [0.2, 0.45], size: [0.4, 0.8], intensity: 2.6, drag: 2 });
+    G.fx.shake(0.4);
+  }
+  // lets go of what he has hold of, in the air (the grip gave out, RMB, or the move was cut short):
+  // it falls, and the fall hurts by height
+  cgRelease(g) {
+    const E = G.enemies, e = g.e;
+    g.drive = false;
+    const half = e.flying ? 0 : (e.height || 1.6) * 0.5;
+    const gy = G.world.groundY(g.vc.x, g.vc.z, g.vc.y), h = Math.max(0, g.vc.y - half - gy);
+    if (g.rival) {
+      const r = G.mp?.remotes.get(e.rival);
+      if (r) r.carried = false;
+      g.pin = null;
+      // (his own machine drops him from where it has him, and deals the fall: throwUp, thrownLand)
+      G.mp?.throwRival(e.rival, 0, { perM: SKYC.perM, max: 90, name: g.move === 'carry' ? 'Sky Carry' : 'Hellfire Tackle' });
+    } else if (this.held?.ref === e) {
+      this.held = null;
+      if (!e.dead) {
+        e.body.rotation.set(0, 0, 0);
+        if (h < 1) E.release(e, 1);
+        else {
+          const f = dirFromYaw(this.facing, _cv2);
+          e.dropDmg = clamp((h - 3) * SKYC.perM, 0, 120);
+          E.throwEnemy(e, new V3(f.x * 1.5, -2, f.z * 1.5));
+        }
+      }
+    }
+    if (h >= 4) G.hud.toast(`Dropped from ${Math.round(h)} m`, 1.4);
+  }
+  cgEnd() {
+    const g = this.cgrab;
+    if (!g) return;
+    this.cgrab = null;
+    if (g.drive) this.cgRelease(g);
+    const st = this.st;
+    st.cg = st.cgph = st.cgA = 0;
+    if (g.move === 'tackle') this.vel.y = Math.min(this.vel.y, 0);
+    G.hud.setGrip(null);
+  }
+
+  // His hold: what he caught hangs in front of him, its back to his chest and its shoulders in his
+  // hands. f: how far in front (m), y: its middle's height over his feet.
+  cgHoldOff(e) { return { f: this.radius * 0.5 + e.radius * 0.75 + 0.15, y: 0.8 - 0.3 * (e.height || 1.6) }; }
+  cgHold(yaw, out) {
+    const o = this.cgHoldOff(this.cgrab.e);
+    return out.set(this.pos.x + Math.sin(yaw) * o.f, this.pos.y + o.y, this.pos.z + Math.cos(yaw) * o.f);
+  }
+  // jet fire pouring out at p (per game second, not per frame: in slow motion it would pile up)
+  cgFlames(p, vx, vy, vz, dt, s = 1) {
+    if (Math.random() < dt * 50) G.fx.emit('add', p, { count: 3, color: 0xff7a20, spread: 1.2 * s, vel: { x: vx, y: vy, z: vz }, life: [0.2, 0.45], size: [0.4 * s, 0.8 * s], grow: 1.3, intensity: 2.6, colorVar: 0.35, drag: 0.6 });
+  }
+  cgJet(v) { if (!this.jet) this.jet = G.audio.loop({ type: 'lowpass', f: 700, q: 0.5 }); this.jet.set(v); }
+  // put what he caught where the move has it (another player: on this screen; his own machine
+  // does the same from st)
+  cgPlace() {
+    const g = this.cgrab, e = g.e, st = this.st;
+    if (g.rival) {
+      const r = g.pin && G.mp?.remotes.get(e.rival);
+      if (r && !r.down) {
+        const s = r.carry || (r.carry = carrySlot());
+        s.q.setFromEuler(_ce.set(g.vp, g.vw, g.vr, 'YXZ'));
+        s.root.copy(g.vc).sub(_cv3.set(0, r.height * 0.5, 0).applyQuaternion(s.q));
+        r.carried = true;
+        r.pos.copy(g.vc); r.pos.y -= r.height * 0.5;
+      }
+    } else if (!e.dead) {
+      e.pos.copy(g.vc);
+      if (!e.flying) e.pos.y -= (e.height || 1.6) * 0.5;
+      e.yaw = g.vw;
+      e.body.rotation.x = clamp(g.vp, -1.6, Math.PI); e.body.rotation.z = g.vr; // (as near as a robot gets to his pose)
+    }
+    st.cgx = g.vc.x - this.pos.x; st.cgy = g.vc.y - this.pos.y; st.cgz = g.vc.z - this.pos.z;
+    st.cgp = wrapAngle(g.vp); st.cgw = wrapAngle(g.vw); st.cgr = wrapAngle(g.vr);
+  }
+  // his own flips and leans (about his middle), after the model's pose is set
+  cgPose(m) {
+    const g = this.cgrab, st = this.st;
+    st.hkP = g.pitch; st.hkY = g.spin; st.hkR = g.roll; // (sent on: everyone else sees it too)
+    skyPose(m, this.pos, this.height, g.pitch, this.facing + g.spin, g.roll);
+  }
+  // the street under him and what he's carrying, per frame while he flies it up (see tryCarry)
+  updateCarry(dt) {
+    const g = this.cgrab, e = g.e, st = this.st;
+    g.t += dt;
+    const r = g.rival ? G.mp?.remotes.get(e.rival) : null;
+    // what he had hold of is gone (destroyed, knocked out, left the game, got taken off him)
+    if (e.dead || (g.rival && (!r || r.down)) || (!g.rival && !e.grabbed)) { this.cgEnd(); return; }
+    g.grip -= dt;
+    // what he carries fights back (a robot chips at him; another player's blows come in as 'cgfight': carryHit)
+    if (!g.rival && (g.chip -= dt) <= 0) {
+      g.chip = 0.8; g.grip -= SKYC.hit;
+      G.fx.sparks(this.center(_cv), 0xffc070, 5, 5); G.audio.play('hit', 0.1);
+      this.hurt(3, 'melee');
+      if (this.cgrab !== g) return;
+    }
+    if (Input.mousePressed[2] && g.t > 0.3) { this.cgEnd(); return; }
+    if (g.grip <= 0) { G.hud.toast('His grip gave out!', 1.2); this.cgEnd(); return; }
+    // in his arms: kicking a little, its back to his chest
+    this.cgHold(this.facing, g.vc); g.vp = -0.1 + Math.sin(g.t * 9) * 0.15; g.vw = this.facing; g.vr = Math.sin(g.t * 7) * 0.2;
+    this.cgPlace();
+    st.cgA = 1;
+    G.hud.setGrip(clamp(g.grip / SKYC.grip, 0, 1), Math.max(0, g.grip));
+  }
+  // versus: the one he is carrying hit back (their machine sent 'cgfight')
+  carryHit(by) {
+    const g = this.cgrab;
+    if (!g || g.move !== 'carry' || !g.rival || g.e.rival !== by || G.time - g.lastFight < 0.1) return;
+    g.lastFight = G.time;
+    g.grip -= SKYC.hit;
+    if (G.mp) { G.mp.lastHitBy = by; G.mp.lastHitT = G.time; }
+    G.fx.sparks(this.center(_cv), 0xffc070, 6, 5); G.audio.play('hit', 0.1);
+    this.hurt(4, 'pvp', { pvp: true });
+  }
+
+  // where the victim is dragged: out in front of him along the drag, lying flat
+  cgTackleSpot(g) {
+    const e = g.e, d = dirFromYaw(g.yaw, _cv2), k = this.radius + e.radius + 0.9;
+    g.vc.set(this.pos.x + d.x * k, this.pos.y + 1.0, this.pos.z + d.z * k);
+    g.vp = -Math.PI / 2; g.vw = g.yaw; g.vr = Math.sin(g.t * 30) * 0.08;
+  }
+  // the first solid thing (not a tree) a body of radius r at p would be inside, or null
+  cgSolid(x, y, z, r) {
+    _cs.set(x, y, z);
+    const hit = G.world.resolveCircle(_cs, r, G.crystals.colliders());
+    return hit && hit.kind !== 'tree' ? hit : null;
+  }
+  // Hellfire Tackle, every frame: he drives along where the camera looks (SHIFT), the victim out in
+  // front of him. Where it is about to meet something solid he lets go and it flies the last
+  // stretch alone (g.ph 'toss') and explodes on it (cgBlast); max range: it explodes where it is.
+  updateTackle(dt) {
+    const g = this.cgrab, e = g.e, st = this.st, W = G.world;
+    g.t += dt;
+    this.vel.set(0, 0, 0); this.speed = 0; this.knockV.set(0, 0, 0);
+    const r = g.rival ? G.mp?.remotes.get(e.rival) : null;
+    if (e.dead || (g.rival && (!r || r.down)) || (!g.rival && !e.grabbed)) { this.cgEnd(); return; }
+    let left = Math.min(dt, 0.1);
+    while (left > 1e-4) {
+      const s = Math.min(left, 0.02); left -= s;
+      const f = dirFromYaw(g.yaw, _cv2);
+      if (g.ph === 'drag') {
+        g.yaw = turnToward(g.yaw, G.camYaw, 5 * s);
+        g.v = Math.min(TACKLE.speed, g.v + 150 * s);
+        const step = g.v * s;
+        this.pos.x += f.x * step; this.pos.z += f.z * step; g.dist += step;
+        if (this.onGround) this.pos.y = Math.max(W.groundY(this.pos.x, this.pos.z, this.pos.y + 0.5, this.radius * 0.6), this.pos.y - 25 * s);
+        this.facing = this.moveYaw = g.yaw;
+        this.cgTackleSpot(g);
+        // the victim's leading edge, and a little ahead of it for how fast it's going
+        const lead = e.radius * 0.8 + 0.5 + g.v * 0.06;
+        const solid = this.cgSolid(this.pos.x, this.pos.y + 0.8, this.pos.z, this.radius * 0.8)
+          || this.cgSolid(g.vc.x + f.x * lead, g.vc.y, g.vc.z + f.z * lead, e.radius * 0.8);
+        if (solid || g.dist >= TACKLE.range) {
+          if (!solid) { this.cgBlast(g, g.vc, null); return; }
+          g.ph = 'toss'; g.t = 0; g.vv = TACKLE.speed * 1.3; this.st.cgph = 2;
+          G.audio.play('throw');
+        }
+      } else {
+        // let go: he brakes, it flies on at the thing it was about to hit
+        g.v = Math.max(0, g.v - 260 * s);
+        this.pos.x += f.x * g.v * s; this.pos.z += f.z * g.v * s;
+        g.vc.x += f.x * g.vv * s; g.vc.z += f.z * g.vv * s;
+        g.vp -= 25 * s; // (end over end)
+        const hit = this.cgSolid(g.vc.x + f.x * e.radius * 0.6, g.vc.y, g.vc.z + f.z * e.radius * 0.6, e.radius * 0.8);
+        if (hit || g.t > 0.3) { this.cgBlast(g, g.vc, hit); return; }
+      }
+    }
+    if (this.cgrab !== g) return;
+    g.pitch = 0.55; g.arms = 2;
+    this.cgPlace();
+    st.cgA = 2;
+    // jets roaring out behind him, the street scorched under him, anything in the way thrown aside
+    const f = dirFromYaw(g.yaw, _cv2);
+    if (g.ph === 'drag') {
+      this.cgFlames(this.center(_cv).addScaledVector(f, -0.8), -f.x * 16, 1, -f.z * 16, dt * 1.5, 1.1);
+      G.fx.sparks(_cv.set(g.vc.x, this.pos.y + 0.2, g.vc.z), 0xffc060, 2, 6);
+      this.cgJet(0.55);
+      if ((g.tick -= dt) <= 0) {
+        g.tick = 0.12;
+        if (this.onGround) G.fx.decal('scorch', this.pos.x, this.pos.z, 1.6, 14, undefined, 1, { y: this.pos.y });
+        G.enemies.aoe(g.vc, 2.2, 14, { knock: 10, up: 3, exclude: e, silent: true });
+      }
+    }
+  }
+  // it hit `hit` (null: just reached max range) at `at`: the blast. Big damage and a ball of fire,
+  // and that moment alone is in slow motion.
+  cgBlast(g, at, hit) {
+    const E = G.enemies, W = G.world, fx = G.fx, e = g.e;
+    g.drive = false;
+    const c = at.clone(), d = dirFromYaw(g.yaw, new V3());
+    const q = new V3(c.x - d.x * (hit ? e.radius + 0.3 : 0), 0, c.z - d.z * (hit ? e.radius + 0.3 : 0));
+    q.y = W.groundY(q.x, q.z, c.y + 0.5);
+    fx.explosion(c, 2.2);
+    fx.ring(c, 0xff8a30, 0.8, 13, 0.6, { intensity: 1.4 });
+    fx.ring(c, 0xfff0c0, 0.4, 8, 0.4, { intensity: 1 });
+    fx.emit('add', c, { count: 50, color: 0xff7a20, spread: 9, up: 4, life: [0.3, 0.8], size: [0.3, 0.8], intensity: 2.4, drag: 1.2 });
+    fx.debris(c, 0x6a665e, 18, 11);
+    fx.dust(c, 12, 2);
+    fx.sparks(c, 0xffc060, 22, 12);
+    fx.fire(c, 2, 8);
+    fx.decal('scorch', q.x, q.z, 6, 30, undefined, 1, { y: q.y });
+    fx.shake(1.8);
+    G.hud.flash('#ffd0a0', 0.4, 0.3);
+    W.smash(c, 3); W.glassShatter(c, 16); W.blast(c, 14, 20); W.heatArea(q, 6, 1);
+    for (const car of W.cars) if ((car.state === 'parked' || car === hit?.ref) && Math.hypot(car.pos.x - c.x, car.pos.z - c.z) < 5.5) W.igniteCar(car);
+    if (hit?.kind === 'car' && hit.ref.state === 'parked') W.wreckCar(hit.ref);
+    E.aoe(c, 6, 45, { knock: 16, up: 8, burn: 3, exclude: e });
+    G.audio.play('explode'); G.audio.play('hellfire'); G.audio.play('land');
+    if (g.rival) {
+      // put down at the foot of it on this screen (held there till his own machine catches up), and
+      // his machine told the same (slammed)
+      const r = G.mp?.remotes.get(e.rival);
+      if (r && !r.down) { r.carried = false; r.pos.copy(q); r.pinT = 0.6; }
+      g.pin = null;
+      G.mp?.hookSlam(e.rival, q);
+      if (!e.dead) E.damage(e, TACKLE.dmgR, {});
+    } else {
+      if (this.held?.ref === e) this.held = null;
+      e.body.rotation.set(0, 0, 0);
+      if (!e.dead) { E.pile(e, q.clone()); E.damage(e, TACKLE.dmg, { burn: 4 }); }
+    }
+    G.hud.banner('HELLFIRE TACKLE!', hit ? 'Slammed into the wall' : 'Burned out at full range', 1.6, '#ff8a2a');
+    G.slowmo = { k: 0.12, hold: 0.45, ease: 0.7 };
+    this.flare = 1;
+    this.cgEnd();
+  }
+  // ---- on the receiving end (versus: another player's Cinderskull, by, caught this one with
+  // move m; G.mp 'cgrab'). Helpless in its grip, put where its machine says (updateGrip) until the
+  // tackle's blast (slammed) or he lets go of him in the air (throwUp: he falls the rest himself).
+  // He can hit back (the carry): mash an attack button, and it takes some of the grip's time.
+  gripped(by, m) {
+    const r = G.mp?.remotes.get(by);
+    if (this.down || G.ult?.active || !r || r.down) return;
+    if (this.cling) this.letGo();
+    this.dropHeld(true);
+    if (this.vortex) this.endVortex();
+    if (this.cgrab) this.cgEnd(); // (two Cinderskulls: the one that caught the other wins)
+    this.wallRun = null; this.flying = false; this.dash = null; this.plunge = false; this.leaping = false;
+    if (this.leapAim) { this.leapAim = false; this.hideLeap(); }
+    this.skyhook = null;
+    this.raying = false; this.rayMesh.visible = false; this.prism = false;
+    this.stopLoops();
+    this.vel.set(0, 0, 0); this.speed = 0; this.knockV.set(0, 0, 0); this.onGround = false;
+    this.thrown = null; this.dazed = 0;
+    this.grounded = 2;
+    const c = this.carried = { by, m, grip: true, t: 0, gone: 0, s: null, at: 0, to: new V3(), ov: new V3(), off: new V3(), p: 0, w: this.facing, r: 0, tp: 0, tw: this.facing, tr: 0, fight: -9 };
+    c.off.copy(this.pos).sub(r.pos); c.off.y += this.height * 0.5; // (his middle, from it: till its numbers come in)
+    c.to.copy(c.off);
+    G.skycut.finish();
+    G.fx.shake(0.5);
+    G.hud.flash('#ff9a40', 0.4, 0.3);
+    G.hud.toast(m === 'carry' ? `${r.name} is flying off with you! Mash attack to hit back and break free` : `${r.name} has you in a Hellfire Tackle!`, 2.2);
+  }
+  updateGrip(dt) {
+    const c = this.carried, r = G.mp?.remotes.get(c.by);
+    c.t += dt;
+    // let go in mid-air (Sky Carry: its machine threw him, throwUp): he falls the rest of the way
+    // himself, and the fall hurts (thrownLand)
+    if (this.thrown) { this.carried = null; return; }
+    // hitting back (Sky Carry): every blow hurts him and loosens his grip, on his machine (carryHit)
+    if (c.m === 'carry' && c.t - c.fight > 0.1 && (Input.mousePressed[0] || Input.mousePressed[2] || Input.hit('KeyE') || Input.hit('KeyF'))) {
+      c.fight = c.t;
+      G.mp?.cgfight(c.by);
+      G.audio.play('punch', 0.1);
+    }
+    const s = r?.st, on = !!s && s.cg === CG[c.m];
+    c.gone = on ? 0 : c.gone + dt;
+    // its move ended with no slam or drop (cut short), or it's gone: let go
+    if (!r || r.down || c.t > 15 || c.gone > 0.7) { this.dropCarried(); return; }
+    const now = performance.now() / 1000;
+    if (on && s !== c.s) {
+      // a new update from its machine: where it has him (from it), and how fast that's changing
+      _cv.set(s.cgx || 0, s.cgy || 0, s.cgz || 0);
+      if (c.s && now > c.at) { c.ov.subVectors(_cv, c.to).divideScalar(Math.max(now - c.at, 0.03)); if (c.ov.lengthSq() > 80 * 80) c.ov.set(0, 0, 0); }
+      c.to.copy(_cv); c.at = now; c.s = s;
+      c.tp = s.cgp || 0; c.tw = s.cgw || 0; c.tr = s.cgr || 0;
+    }
+    if (c.s) {
+      const k = 1 - Math.exp(-dt * 22);
+      c.off.lerp(_cv.copy(c.to).addScaledVector(c.ov, Math.min(now - c.at, 0.1)), k);
+      c.p += wrapAngle(c.tp - c.p) * k; c.w += wrapAngle(c.tw - c.w) * k; c.r += wrapAngle(c.tr - c.r) * k;
+    }
+    // his middle, turned as its machine has him (st.hk*: sent on, so everyone else sees it too)
+    const h = this.height, mid = _cv.copy(r.pos).add(c.off);
+    CARRY.q.setFromEuler(_ce.set(c.p, c.w, c.r, 'YXZ'));
+    CARRY.root.copy(mid).sub(_cv2.set(0, h * 0.5, 0).applyQuaternion(CARRY.q));
+    this.pos.copy(mid); this.pos.y -= h * 0.5;
+    this.facing = this.moveYaw = c.w;
+    this.st.hkP = c.p; this.st.hkY = 0; this.st.hkR = c.r;
+    this.vel.set(0, 0, 0); this.speed = 0; this.onGround = false;
   }
 
   // Quadbrute, in the air: drive straight down
@@ -1546,7 +1948,9 @@ export class Player {
   // ------------------------------------------------------------------ abilities
   abilities(dt) {
     const m = this.model, st = this.st, fx = G.fx, E = G.enemies;
-    const L = Input.mouse[0], Lp = Input.mousePressed[0], R = Input.mouse[2];
+    // (his hands are full while he carries someone: no attacks, RMB lets go: updateCarry)
+    const hands = this.cgrab?.move === 'carry';
+    const L = !hands && Input.mouse[0], Lp = !hands && Input.mousePressed[0], R = !hands && Input.mouse[2];
     switch (this.form) {
       // ============================================================ KID
       case 'boy': {
@@ -1568,6 +1972,9 @@ export class Player {
       // ============================================================ CINDERSKULL
       case 'cinder': {
         const soak = this.soak;
+        // Hellfire Tackle (SHIFT): from here updateTackle runs it and holds his hands till it's done
+        if (!this.cgrab && (Input.hit('ShiftLeft') || Input.hit('ShiftRight'))) this.tryTackle();
+        if (this.cgrab?.move === 'tackle') break;
         if (L && this.ready('fire') && !this.charging) this.charging = 0.0001;
         if (this.charging > 0) {
           this.charging += dt;
@@ -1646,7 +2053,7 @@ export class Player {
           if (st.atk === 'ray') st.atk = null;
         }
 
-        if (Input.hit('KeyE') && this.ready('flare')) {
+        if (Input.hit('KeyE') && this.ready('flare') && !hands) {
           this.cool('flare');
           this.startAtk('flare', 0.55);
           this.flare = 1;
@@ -1664,15 +2071,16 @@ export class Player {
           G.audio.play('fireball'); G.audio.play('explode');
         }
 
-        // Flame-jet flight
+        // Flame-jet flight (taking off with someone right in front of him takes them along: Sky Carry)
         this.flying = false;
+        if (Input.hit('Space') && this.tryCarry()) { /* (started: the lift-off below takes both of them up) */ }
         if (Input.down('Space') && this.grounded > 0) {
           if (Input.hit('Space')) G.hud.toast('The jets won\'t light: you were just dragged down!', 1);
         } else if (Input.down('Space')) {
           if (soak < 0.85) {
             this.flying = true;
             if (this.onGround) { this.vel.y = 6; this.onGround = false; }
-            this.vel.y = Math.min(this.vel.y + 50 * dt, 9);
+            this.vel.y = Math.min(this.vel.y + 50 * dt, this.cgrab ? SKYC.rise : 9);
             for (let i = 0; i < 2; i++) {
               const fp = _v.copy(this.pos).add(new V3(rand(-0.25, 0.25), 0, rand(-0.25, 0.25)));
               fx.emit('add', fp, { count: 3, color: 0xff7a20, spread: 1.2, vel: { x: 0, y: -12, z: 0 }, life: [0.15, 0.35], size: [0.35, 0.6], grow: 1.2, intensity: 2.6, colorVar: 0.3, drag: 0.5 });

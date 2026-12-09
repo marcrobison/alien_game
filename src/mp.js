@@ -282,7 +282,8 @@ class Remote {
     this.age += dt;
     // In this player's Quadbrute's fists (Player.skyhookPose puts him there), or just slammed down
     // by it (held where it put him until his own updates catch up): not where his machine says.
-    if (this.carried && G.me.skyhook?.e !== this.rival) this.carried = false; // (the Skyhook was cut short)
+    // (the Skyhook was cut short; or this player's Cinderskull's grab, Player.cgPlace)
+    if (this.carried && G.me.skyhook?.e !== this.rival && G.me.cgrab?.pin !== this.rival) this.carried = false;
     if (this.pinT > 0) this.pinT -= dt;
     if (!this.carried && !(this.pinT > 0)) {
       const want = _v.copy(this.np).addScaledVector(this.nv, Math.min(this.age, 0.15));
@@ -491,6 +492,18 @@ export class Multiplayer {
     if (this.coop || this.mute || this.ghost) return;
     this.send(pid, { k: 'hookslam', p: [r2(p.x), r2(p.y), r2(p.z)] });
   }
+  // versus: this player's Cinderskull grabbed a rival (m: 'tackle' or 'carry'); his machine hands
+  // him over to it (Player.gripped) and from then on puts him where its updates say. It ends with
+  // a 'hookslam' (Hellfire Tackle's blast) or a 'throw' (Sky Carry lets go).
+  cgrab(pid, m) {
+    if (this.coop || this.mute || this.ghost) return;
+    this.send(pid, { k: 'cgrab', m });
+  }
+  // ...and the rival in his arms hits back (Sky Carry): hurts him and loosens his grip
+  cgfight(pid) {
+    if (this.coop || this.mute || this.ghost) return;
+    this.send(pid, { k: 'cgfight' });
+  }
   // guest -> host: what the guest did to a robot with its hands (Enemies.grab/release/throw/pile/tie)
   op(kind, e, arg) {
     if (!this.guest || this.mute || e.id == null) return;
@@ -639,6 +652,8 @@ export class Multiplayer {
         case 'yank': if (!this.coop && r) G.me.yanked(from); break;
         case 'throw': if (!this.coop && r) G.me.throwUp(clamp(+d.vy || 0, 0, 60), { by: from, perM: clamp(+d.pm || 4, 0, 10), max: clamp(+d.mx || 90, 0, 150), name: String(d.n || '').slice(0, 24) }); break;
         case 'hookslam': if (!this.coop && Array.isArray(d.p) && d.p.length === 3) G.me.slammed(d.p.map((n) => +n || 0)); break;
+        case 'cgrab': if (!this.coop && r && ['tackle', 'carry'].includes(d.m)) G.me.gripped(from, d.m); break;
+        case 'cgfight': if (!this.coop && r) G.me.carryHit(from); break;
         case 'orb': G.enemies.takeOrb(d.id); break;
         case 'ultgo': if (r) G.hud.toast(`${r.name} unleashed ${String(d.n).slice(0, 24)}!`, 2.2); break;
         case 'say': if (d.fn === 'banner' || d.fn === 'toast') G.hud[d.fn](...(d.a || [])); break;
@@ -722,6 +737,7 @@ export class Multiplayer {
       if (P.vortex) P.endVortex();
       P.dash = null; P.raying = false; P.rayMesh.visible = false; P.prism = false; P.flying = false;
       P.wallRun = null; P.cling = null; P.plunge = false; P.leaping = false; P.leapAim = false; P.skyhook = null; P.hideLeap();
+      if (P.cgrab) P.cgEnd();
       P.carried = null; P.dazed = 0; P.thrown = null; G.skycut.finish();
       P.stopLoops();
       P.down = true; P.hp = 0;

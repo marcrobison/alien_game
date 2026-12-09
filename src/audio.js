@@ -257,6 +257,8 @@ export const Sfx = {
         for (let i = 0; i < 4; i++) T(1400 + Math.random() * 600, { f2: 2300 + Math.random() * 500, dur: 0.35, vol: 0.025, delay: 0.25 + Math.random() * 1.2 }); // (whistles)
         break;
       }
+      // Cinderskull's Hellfire Tackle blast: plain effects, no music
+      case 'hellfire': N({ f: 1000, f2: 45, dur: 1.4, vol: 0.85 }); T(60, { f2: 20, dur: 1.2, vol: 0.6 }); for (let i = 0; i < 5; i++) N({ type: 'highpass', f: 2200 + Math.random() * 2000, dur: 0.12, vol: 0.1, delay: 0.25 + i * 0.12 }); break;
       case 'bossRoar': T(55, { type: 'sawtooth', f2: 40, dur: 1.4, vol: 0.18, attack: 0.1 }); T(110, { type: 'square', f2: 70, dur: 1.2, vol: 0.06 }); N({ f: 300, f2: 120, dur: 1.4, vol: 0.4, attack: 0.1 }); [392, 523, 659].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.08, delay: 0.2 + i * 0.1 })); break;
     }
   },
