@@ -46,8 +46,9 @@ export const Hud = {
 
   // Quadbrute's leap charge, under the crosshair: f the charge (0..1, null hides it), reach the
   // charge it takes to land on the crosshair's spot (a tick on the bar; null: nothing to land on)
-  setLeap(f, reach = null, hook = false) {
+  setLeap(f, reach = null, hook = false, label = 'LEAP') {
     const e = this.el;
+    if (f != null && this._lbl !== label) { this._lbl = label; document.getElementById('leapLbl').textContent = label; }
     if (f == null) {
       if (this._leapOn) { e.leap.classList.remove('on'); this._leapOn = false; }
       return;

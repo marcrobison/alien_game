@@ -257,6 +257,39 @@ export const Sfx = {
         for (let i = 0; i < 4; i++) T(1400 + Math.random() * 600, { f2: 2300 + Math.random() * 500, dur: 0.35, vol: 0.025, delay: 0.25 + Math.random() * 1.2 }); // (whistles)
         break;
       }
+      // Velocirazor's Cyclone Lift. The cutscene's (each player plays his own): on the catch, the
+      // wind howling up into a whistle over whooshes that come faster and faster (him going round)
+      // with a synth arpeggio climbing on each; on the fling, a whoosh straight up, a thunderclap,
+      // a bright synth stab and a zing rising out of hearing
+      case 'cycloneRise': {
+        N({ type: 'bandpass', f: 220, f2: 2400, q: 3, dur: 2.3, vol: 0.28, attack: 0.5 });
+        N({ type: 'bandpass', f: 600, f2: 4200, q: 9, dur: 2.1, vol: 0.12, attack: 1.0, delay: 0.2 });
+        T(160, { f2: 1250, dur: 2.2, vol: 0.045, attack: 0.9 });
+        T(90, { f2: 50, dur: 0.45, vol: 0.28 }); // (the catch: a low thump)
+        const at = [0, 0.4, 0.74, 1.02, 1.26, 1.46, 1.63, 1.77, 1.89, 1.99, 2.08];
+        const notes = [220, 261.6, 329.6, 392, 440, 523.3, 659.3, 784, 880, 1046.5, 1318.5];
+        at.forEach((d, i) => {
+          N({ type: 'bandpass', f: 500 + i * 120, f2: 2600 + i * 200, q: 1.4, dur: 0.16, vol: 0.08 + i * 0.012, delay: d });
+          T(notes[i], { type: 'sawtooth', dur: 0.13, vol: 0.022 + i * 0.002, delay: d + 0.02 });
+          T(notes[i] * 2, { type: 'triangle', dur: 0.1, vol: 0.02, delay: d + 0.02 });
+        });
+        break;
+      }
+      case 'cycloneFling': {
+        N({ type: 'bandpass', f: 200, f2: 6000, q: 1.5, dur: 0.6, vol: 0.5 });
+        N({ type: 'highpass', f: 2500, dur: 0.15, vol: 0.35, delay: 0.04 }); // (the thunderclap's crack...)
+        N({ f: 700, f2: 60, dur: 1.7, vol: 0.6, delay: 0.06 });          // (...and its rumble)
+        T(82, { f2: 30, dur: 0.9, vol: 0.42 });
+        T(420, { type: 'sawtooth', f2: 3400, dur: 0.55, vol: 0.05 }); T(840, { f2: 5200, dur: 0.75, vol: 0.05 });
+        const B = this.brass.bind(this);
+        [440, 554.4, 659.3, 880].forEach((f) => B(f, { dur: 0.6, vol: 0.045, delay: 0.07, bright: 5200 }));
+        [1760, 2217.5, 2637, 3520].forEach((f, i) => T(f, { type: 'triangle', dur: 0.3, vol: 0.03, delay: 0.18 + i * 0.06 }));
+        N({ type: 'bandpass', f: 1600, f2: 380, q: 2, dur: 1.6, vol: 0.15, delay: 0.25 }); // (the wind dying away)
+        break;
+      }
+      // ...and everyone's (the world hears them, the cutscene's sounds are the players' own)
+      case 'cyclone': N({ type: 'bandpass', f: 300, f2: 1900, q: 2, dur: 0.9, vol: 0.3, attack: 0.15 }); N({ type: 'bandpass', f: 400, f2: 2600, dur: 0.32, vol: 0.2, q: 1.2 }); break;
+      case 'cycloneLaunch': N({ type: 'bandpass', f: 250, f2: 5000, q: 1.3, dur: 0.5, vol: 0.35 }); N({ f: 500, f2: 60, dur: 0.9, vol: 0.4, delay: 0.04 }); T(70, { f2: 30, dur: 0.6, vol: 0.3 }); break;
       case 'bossRoar': T(55, { type: 'sawtooth', f2: 40, dur: 1.4, vol: 0.18, attack: 0.1 }); T(110, { type: 'square', f2: 70, dur: 1.2, vol: 0.06 }); N({ f: 300, f2: 120, dur: 1.4, vol: 0.4, attack: 0.1 }); [392, 523, 659].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.08, delay: 0.2 + i * 0.1 })); break;
     }
   },
