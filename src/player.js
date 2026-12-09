@@ -17,7 +17,7 @@ export const FORMS = {
 const ABILITIES = {
   boy: [{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }],
   cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
-  quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE (hold)', name: 'Charged Leap', id: 'leap' }, { key: 'LEAP INTO', name: 'Skyhook', id: 'skyhook' }, { key: 'SHIFT (air)', name: 'Plunge', id: 'plunge' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
+  quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE (hold)', name: 'Charged Leap', id: 'leap' }, { key: 'WASD (on a wall)', name: 'Climb', id: 'climb' }, { key: 'LEAP INTO', name: 'Skyhook', id: 'skyhook' }, { key: 'SHIFT (air)', name: 'Plunge', id: 'plunge' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Vortex', id: 'vortex' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   shard: [{ key: 'LMB', name: 'Shard Volley', id: 'shard' }, { key: 'RMB', name: 'Crystal Wall', id: 'wall' }, { key: 'E', name: 'Crystal Cage', id: 'cage' }, { key: 'F', name: 'Crystal Hammer', id: 'hammer' }, { key: 'SHIFT (hold)', name: 'Prism Stance', id: 'prism' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
 };
@@ -32,11 +32,12 @@ const _v = new V3(), _v2 = new V3(), _v3 = new V3(), UP = new V3(0, 1, 0);
 const ss01 = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 // distance from p to a building's footprint, on the ground plane (0 inside it)
 const rectGap = (b, p) => Math.hypot(Math.max(b.minX - p.x, 0, p.x - b.maxX), Math.max(b.minZ - p.z, 0, p.z - b.maxZ));
-// Quadbrute's charged leap: launch speed (m/s) from a tap up to a full charge, seconds to charge
-// fully, and how far off a wall's line a leap from it has to point (only away from the wall he's
-// hanging on). A full charge goes about 19 m straight up or 38 m along the street.
-// slam: the slowest a leap can come in at and still slam.
-const LEAP = { vMin: 14, vMax: 34, charge: 0.9, away: 0.3, slam: 6 };
+// Quadbrute's charged leap: launch speed (m/s) from a tap up to a full charge, and seconds to
+// charge fully. A full charge goes about 19 m straight up or 38 m along the street.
+// out: off a wall with nothing under the crosshair, he leaps the way he looks (along the wall too),
+// unless he looks this far into it (a bound straight up the face). slam: the slowest a leap can
+// come in at and still slam.
+const LEAP = { vMin: 14, vMax: 34, charge: 0.9, out: -0.3, slam: 6 };
 // his landing slam for an impact speed v (m/s): a leap off the street (~20) is the baseline; a
 // little hop hits half as hard, a long fall up to 3.2x harder and about 1.5x wider. Damage falls
 // off to half at the edge (Enemies.aoe).
@@ -71,8 +72,9 @@ function mantleSpot(b, nx, nz, p) {
   p.y = b.h;
   return p;
 }
-// how far below the roof his feet hang when his hands are on the edge (as a share of his height)
-const HANG = 0.8;
+// Quadbrute on a wall: climbing speeds (m/s), and how far below the roof his feet hang when his
+// hands are on the edge (as a share of his height)
+const CLIMB = { up: 4.5, down: 7, side: 3.8 }, HANG = 0.8;
 // Skyhook: how far past his body (m) his arms catch something in the air
 const SKYHOOK_REACH = 1.6;
 const HOOK_COL = new THREE.Color(1.6, 1.15, 0.35); // (the leap preview, on course to catch something)
@@ -724,7 +726,7 @@ export class Player {
       case 'shard': return this.cracks > 0.05 ? `<span style="color:#d8fff0">CRACKS ${Math.round(this.cracks * 100)}%</span>${this.prism ? ' — PRISM STANCE' : ''}` : (this.prism ? 'PRISM STANCE — lasers will be redirected' : '');
       case 'quad': {
         if (this.leapAim) return this._leapInfo || '';
-        if (this.cling) return 'On the wall — look across, hold SPACE to charge and aim a leap, release to jump · SHIFT let go';
+        if (this.cling) return 'On the wall — W/S climb · A/D shimmy · hold SPACE to charge a leap anywhere you look, release to jump · SHIFT let go';
         if (this.plunge) return 'PLUNGING — the farther he falls, the harder he hits';
         const h = this.held;
         if (!h) return '';
@@ -875,24 +877,42 @@ export class Player {
     G.fx.dust(hands, 8, 1.2);
     G.fx.shake(0.3 + clamp(impact / 60, 0, 0.4));
     G.audio.play('land'); G.audio.play('crack');
-    if (!this._toldCling) { this._toldCling = true; G.hud.toast('Hanging on! Look across, hold SPACE to aim a leap, release to jump · SHIFT lets go', 3.5); }
+    if (!this._toldCling) { this._toldCling = true; G.hud.toast('Hanging on! W/S climb · A/D shimmy · hold SPACE to aim a leap anywhere you look · SHIFT lets go', 3.5); }
   }
   handsOnWall(out) {
     const c = this.cling;
     return out.set(this.pos.x - c.nx * this.radius, this.pos.y + this.height * 0.85, this.pos.z - c.nz * this.radius);
   }
 
-  // On the wall he just hangs there: his way off is a leap away from it (updateLeapAim) or
-  // letting go (Shift).
+  // On the wall: climb (W/S), shimmy (A/D), leap anywhere he looks (hold Space: updateLeapAim) or
+  // let go (Shift). (No crawling while he's winding up a leap: WASD is left alone then.)
   updateCling(dt, canAct) {
-    const c = this.cling, b = c.b, p = this.pos;
-    // feet against the face, within its width
+    const c = this.cling, b = c.b, p = this.pos, st = this.st;
+    let up = 0, side = 0;
+    if (canAct && !this.leapAim) {
+      up = (Input.down('KeyW') ? 1 : 0) - (Input.down('KeyS') ? 1 : 0);
+      const lr = (Input.down('KeyD') ? 1 : 0) - (Input.down('KeyA') ? 1 : 0);
+      // along the wall, toward the camera's right or left
+      if (lr) side = lr * (-Math.cos(G.camYaw) * -c.nz + Math.sin(G.camYaw) * c.nx >= 0 ? 1 : -1);
+    }
+    const k = this.held ? 0.7 : 1;
+    p.y += up * (up > 0 ? CLIMB.up : CLIMB.down) * k * dt;
+    p.x += -c.nz * side * CLIMB.side * k * dt;
+    p.z += c.nx * side * CLIMB.side * k * dt;
+    // feet stay against the face, within its width
     const r = this.radius, m = r * 0.5;
     if (c.nx) { p.x = (c.nx > 0 ? b.maxX : b.minX) + c.nx * r; p.z = clamp(p.z, b.minZ + m, b.maxZ - m); }
     else { p.z = (c.nz > 0 ? b.maxZ : b.minZ) + c.nz * r; p.x = clamp(p.x, b.minX + m, b.maxX - m); }
-    p.y = Math.min(p.y, b.h - this.height * HANG);
     this.vel.set(0, 0, 0); this.speed = 0; this.onGround = false;
     this.moveYaw = this.facing = Math.atan2(-c.nx, -c.nz);
+    const moving = Math.abs(up) + Math.abs(side);
+    st.climb = (st.climb || 0) + moving * dt * 5;
+    if (moving && Math.random() < dt * 5) G.fx.emit('norm', this.handsOnWall(_v), { add: false, count: 3, color: 0x8a8478, spread: 1.5, life: [0.4, 0.8], size: [0.08, 0.18], grav: -20, drag: 0.3 });
+    // hands on the roof edge: W hauls him over. Feet on the street: he's off the wall.
+    const top = b.h - this.height * HANG;
+    if (p.y >= top) { p.y = top; if (up > 0) { this.mantle(b, c.nx, c.nz); return; } }
+    const floor = G.world.groundY(p.x, p.z, p.y);
+    if (p.y <= floor) { p.y = floor; this.cling = null; this.clingCd = 0.3; this.onGround = true; return; }
     if (canAct && (Input.hit('ShiftLeft') || Input.hit('ShiftRight'))) this.letGo();
   }
 
@@ -954,7 +974,8 @@ export class Player {
   // enough to reach it he lands right on it: onto a wall straight and fast, with all the charge's
   // speed; onto the street or a roof over an arc that goes higher the more he charges. Until then (or with nothing under the crosshair: the sky, the wall he's
   // hanging on) he launches as hard as the charge allows, toward it, rising at least a little,
-  // and comes down wherever that takes him. Off a wall he always leaps away from it.
+  // and comes down wherever that takes him. Off a wall he leaps anywhere he looks: across to a
+  // building ahead or off to the side, up onto his own roof, or (looking at the wall) up its face.
   // Returns { vy, speed, yaw, exact, T (the crosshair's spot, or null) }.
   planLeap() {
     const p = this.pos, a = this.aim, W = G.world, c = this.cling, R = this.radius, H = this.height;
@@ -976,7 +997,6 @@ export class Player {
       }
     }
     const hx = T.x - p.x, hz = T.z - p.z, d = Math.hypot(hx, hz);
-    if (target && c && hx * c.nx + hz * c.nz < LEAP.away * d) target = false; // (back into his own wall)
     L.T = target ? T : null; L.reach = null;
     if (target) {
       const dy = T.y - p.y;
@@ -1022,15 +1042,11 @@ export class Player {
     const h = Math.hypot(u.x, u.z);
     let yaw = h > 1e-3 ? Math.atan2(u.x, u.z) : this.facing;
     let el = Math.atan2(u.y, h);
-    if (c) {
-      // turn the heading away from the wall, so at least LEAP.away of it points out
-      const out = Math.sin(yaw) * c.nx + Math.cos(yaw) * c.nz;
-      if (out < LEAP.away || h < 1e-3) {
-        let tx = Math.sin(yaw) - out * c.nx, tz = Math.cos(yaw) - out * c.nz;
-        const tl = Math.hypot(tx, tz), k = Math.sqrt(1 - LEAP.away * LEAP.away);
-        if (tl > 1e-3) { tx = tx / tl * k + c.nx * LEAP.away; tz = tz / tl * k + c.nz * LEAP.away; } else { tx = c.nx; tz = c.nz; }
-        yaw = Math.atan2(tx, tz);
-      }
+    // looking into the wall he's on: a bound straight up its face, at full power (he
+    // grabs on again near the top of it, or hauls himself over the roof's edge)
+    if (c && (h < 1e-3 || Math.sin(yaw) * c.nx + Math.cos(yaw) * c.nz < LEAP.out)) {
+      L.vy = vmax; L.speed = 1; L.yaw = Math.atan2(-c.nx, -c.nz); L.exact = false;
+      return L;
     }
     el = clamp(el, c ? 0.2 : 0.55, 1.4);
     L.vy = Math.sin(el) * vmax; L.speed = Math.cos(el) * vmax; L.yaw = yaw; L.exact = false;

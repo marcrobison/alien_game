@@ -722,15 +722,17 @@ export function buildQuadbrute() {
         // overhead and the lower pair to shoulder height, arms near straight so the fists land on
         // the wall's surface rather than inside it; feet braced against it, a slow sway
         const sw = Math.sin((st.t || 0) * 2.2) * 0.04;
+        // climbing (st.climb runs while he moves): the hands walk up the face in diagonal pairs
+        const cl = st.climb || 0, step = (a) => Math.sin(cl + (arms.indexOf(a) % 3 === 0 ? 0 : Math.PI));
         torso.rotation.x = 0.3;
         torso.rotation.y = 0;
         hips.position.y = 1.55;
         arms.forEach((a, i) => {
           const up = i < 2;
-          a.A.rotation.set(up ? -3.05 + sw : -2.8 - sw, 0, a.s * (up ? 0.32 : 0.45));
+          a.A.rotation.set((up ? -3.05 + sw : -2.8 - sw) + 0.3 * step(a), 0, a.s * (up ? 0.32 : 0.45));
           a.E.rotation.x = up ? -0.1 : -0.25;
         });
-        legs[0].rotation.x = -0.8 + sw; legs[1].rotation.x = -0.55 - sw;
+        legs[0].rotation.x = -0.8 + sw + 0.3 * Math.sin(cl); legs[1].rotation.x = -0.55 - sw - 0.3 * Math.sin(cl);
       } else if (st.plunge) {
         // plunging: all four fists clasped overhead, knees up, ready to hammer down
         arms.forEach((a, i) => { const up = i < 2; a.A.rotation.set(up ? -2.95 : -2.55, 0, -a.s * (up ? 0.28 : 0.1)); a.E.rotation.x = -0.3; });
