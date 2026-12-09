@@ -6,6 +6,8 @@ import { detailNormal, wornRoughness } from './textures.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 
 const _v = new V3(), _v2 = new V3(), _v3 = new V3();
+// HUD lines that everyone in a multiplayer game should see (the host runs the robots and waves)
+const say = (fn, ...a) => { G.hud[fn](...a); G.mp?.say(fn, a); };
 
 const DEF = {
   trooper: { hp: 70, speed: 5.5, range: 24, radius: 0.55, height: 2.0, score: 100 },
@@ -291,25 +293,52 @@ export class Enemies {
     this.waves = new Waves(this);
     this.orbGeo = new THREE.SphereGeometry(0.32, 14, 10);
     this.orbMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.4, 2.6, 1.0) });
+    this.byId = new Map(); // robots by network id (multiplayer refers to them by id)
+    this.seq = 0; this.orbSeq = 0;
   }
 
   spawn(type, x, z) {
     const d = DEF[type];
+    // co-op: bosses get tougher with every extra player
+    const hp = Math.round(d.hp * (G.diff?.hp ?? 1) * (d.boss ? G.mp?.bossScale ?? 1 : 1));
+    const e = this.make(type, ++this.seq, x, z, hp);
+    e.yaw = Math.atan2(G.player.pos.x - x, G.player.pos.z - z);
+    e.root.position.copy(e.pos);
+    G.fx.emit('add', e.pos.clone().setY(e.pos.y + 1), { count: 16, color: 0xff2d8a, spread: 4, life: [0.3, 0.6], size: [0.2, 0.4], intensity: 2 });
+    return e;
+  }
+
+  // a guest's stand-in for a robot the host simulates: it only moves and animates as told
+  addReplica(type, id, x, y, z, yaw, hp) {
+    const e = this.make(type, id, x, z, hp);
+    e.pos.y = y; e.yaw = yaw;
+    e.net = { p: e.pos.clone(), v: new V3(), t: null, age: 0, yaw };
+    e.root.position.copy(e.pos);
+    return e;
+  }
+  removeReplica(e) {
+    e.dead = true;
+    this.scene.remove(e.root);
+    this.list.splice(this.list.indexOf(e), 1);
+    this.byId.delete(e.id);
+    const me = G.me;
+    if (me?.held?.ref === e) { me.held = null; me.st.holding = null; }
+  }
+
+  make(type, id, x, z, hp) {
+    const d = DEF[type];
     const { root, body, P } = buildEnemy(type);
-    const hp = Math.round(d.hp * (G.diff?.hp ?? 1));
     const e = {
       type, root, body, P, ...d, hp, maxHp: hp, boss: !!d.boss, bossName: d.boss || null, topple: 0,
       pos: new V3(x, d.flying ? 12 : 0, z), kv: new V3(), yaw: 0, t: rand(0, 10),
       cd: rand(1, 2.5), stun: 0, tied: 0, trip: 0, burn: 0, caged: null, grabbed: false, thrown: false, lifted: 0,
       strafe: Math.random() < 0.5 ? 1 : -1, strafeT: rand(2, 5), stuckT: 0, lastPos: new V3(x, 0, z), detour: 0, detourDir: 1,
       hitFlash: 0, dead: false, orbit: rand(0, 6.28), oilT: rand(2, 5), burst: 0, burstT: 0, charge: 0, aimPt: new V3(), phase: 0, summoned: 0,
-      altitude: rand(6.5, 9),
+      altitude: rand(6.5, 9), id, netRef: ['E', id],
     };
-    e.yaw = Math.atan2(G.player.pos.x - x, G.player.pos.z - z);
-    root.position.copy(e.pos);
     this.scene.add(root);
     this.list.push(e);
-    G.fx.emit('add', e.pos.clone().setY(e.pos.y + 1), { count: 16, color: 0xff2d8a, spread: 4, life: [0.3, 0.6], size: [0.2, 0.4], intensity: 2 });
+    this.byId.set(id, e);
     return e;
   }
 
@@ -343,12 +372,24 @@ export class Enemies {
   }
 
   damage(e, amt, o = {}) {
+    const M = G.mp;
+    if (M) {
+      // in multiplayer a blow may belong to another machine (see Multiplayer.intercept)
+      if (M.intercept(e, amt, o)) return;
+      M.as(M.efx, () => this.applyDamage(e, amt, o));
+      return;
+    }
+    this.applyDamage(e, amt, o);
+  }
+  applyDamage(e, amt, o) {
     if (e.dead) return;
     if (e.boss) { if (o.stun) o.stun *= 0.15; if (o.knock) o.knock = o.knock.clone ? o.knock.clone().multiplyScalar(0.04) : o.knock; }
     // everything the player's alien does to robots charges the ultimate (not the ultimate itself)
-    if (!o.noCharge) G.ult?.gain(Math.min(amt, e.hp) / 12);
+    if (!o.noCharge && !o.net) G.ult?.gain(Math.min(amt, e.hp) / 12);
     // every distinct blow extends the combo; per-frame damage (heat ray, vortex, fire) is silent and doesn't
-    if (!o.silent) G.combo?.hit();
+    // (o.net: a teammate's blow relayed to the host, which counts toward their combo, not the host's)
+    if (!o.silent && !o.net) G.combo?.hit();
+    e.lastMult = o.mult ?? G.combo?.mult ?? 1; // the kill scores at the multiplier of whoever landed it
     e.hp -= amt;
     e.hitFlash = 0.1;
     if (o.knock && o.knock.isVector3 && !e.grabbed) e.kv.add(o.knock);
@@ -380,14 +421,53 @@ export class Enemies {
     return n;
   }
 
+  // Quadbrute and Velocirazor handle robots directly. These run on whichever machine owns the
+  // robot; a co-op guest applies them to its stand-in and sends them to the host (Multiplayer.op).
+  grab(e) { e.grabbed = true; e.caged = null; G.mp?.op('grab', e); }
+  release(e, stun = 0.5) {
+    e.grabbed = false; e.holder = null;
+    e.stun = Math.max(e.stun, stun);
+    G.mp?.op('release', e, stun);
+  }
   throwEnemy(e, vel) {
-    e.grabbed = false;
+    e.grabbed = false; e.holder = null;
     e.thrown = true;
     e.kv.copy(vel);
     e.stun = Math.max(e.stun, 2);
+    G.mp?.op('throw', e, vel);
+  }
+  // PILEDRIVER: slammed into the street at pos
+  pile(e, pos) {
+    e.grabbed = false; e.holder = null;
+    e.pos.copy(pos);
+    e.stun = Math.max(e.stun, 2.2); e.trip = Math.max(e.trip, 2.2);
+    G.mp?.op('pile', e, pos);
+  }
+  tie(e) { e.tied = 6; e.stun = Math.max(e.stun, 6); G.mp?.op('tie', e); }
+  // SPIRE LAUNCH (Shardjaw): thrown straight up at vy, held hanging at the top for hang seconds,
+  // then dropped. e.launched until it lands, so a Quadbrute can Skyhook it on the way.
+  launch(e, vy, hang = 0) {
+    e.caged = null;
+    e.kv.set(0, vy, 0);
+    e.launched = { hang, top: false };
+    e.fallDmg = true;
+    e.stun = Math.max(e.stun, 2 * vy / 30 + hang + 0.6); // (no shooting from the air)
+    G.mp?.op('launch', e, [vy, hang]);
+  }
+  launchTick(e) {
+    const L = e.launched;
+    if (L === true) return; // (a co-op replica: the host's flag)
+    // caught on the way (a Skyhook): its fists have it now, and it doesn't fly on once let go
+    if (e.grabbed || e.flying) { e.launched = null; e.lifted = 0; e.kv.set(0, 0, 0); return; }
+    if (!L.top) {
+      if (e.kv.y > 0) return;
+      L.top = true;
+      if (L.hang > 0) { e.lifted = L.hang; e.kv.set(0, 0, 0); } // (lifted: physics off, a wobble)
+    } else if (e.lifted <= 0 && e.kv.y === 0 && e.pos.y <= G.world.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5) + 0.05) e.launched = null;
   }
 
   vortexPull(c, r, dt, power) {
+    if (G.mp?.guest) return; // the host pulls robots into a guest's vortex (from its player state)
     for (const e of this.list) {
       if (e.dead || e.boss || e.grabbed) continue;
       const dx = e.pos.x - c.x, dz = e.pos.z - c.z, d = Math.hypot(dx, dz);
@@ -406,6 +486,7 @@ export class Enemies {
     }
   }
   vortexRelease() {
+    if (G.mp?.guest) return;
     for (const e of this.list) if (e.lifted > 0) { e.lifted = 0; e.kv.set(rand(-4, 4), 2, rand(-4, 4)); e.fallDmg = true; }
   }
 
@@ -422,22 +503,28 @@ export class Enemies {
       for (let k = 0; k < 6; k++) setTimeout(() => G.fx.explosion(c.clone().add(new V3(rand(-4, 4), rand(-3, 3), rand(-4, 4))), 1.5), k * 180);
       if (e.type === 'tidecaller') { G.fx.water(c, 60, { x: 0, y: 8, z: 0 }, 9); for (let k = 0; k < 6; k++) G.world.addZone('puddle', e.pos.x + rand(-5, 5), e.pos.z + rand(-5, 5), 3, 20); }
       if (e.type === 'rustmother') for (let k = 0; k < 5; k++) G.world.addZone('oil', e.pos.x + rand(-5, 5), e.pos.z + rand(-5, 5), 2.5, 30);
-      G.hud.banner(`${e.bossName} DOWN`, `+${e.score.toLocaleString()}`, 2.5, '#39ff7a');
+      say('banner', `${e.bossName} DOWN`, `+${e.score.toLocaleString()}`, 2.5, '#39ff7a');
     }
-    G.score += Math.round(e.score * (G.combo?.mult ?? 1));
-    if (G.player.held?.ref === e) { G.player.held = null; G.player.st.holding = null; }
+    G.score += Math.round(e.score * (e.lastMult ?? G.combo?.mult ?? 1));
+    const me = G.me ?? G.player;
+    if (me.held?.ref === e) { me.held = null; me.st.holding = null; }
     this.scene.remove(e.root);
     this.list.splice(this.list.indexOf(e), 1);
+    this.byId.delete(e.id);
     const drops = e.boss ? 5 : Math.random() < 0.2 ? 1 : 0;
-    for (let k = 0; k < drops; k++) this.dropOrb(c.clone().add(new V3(rand(-2, 2), 0, rand(-2, 2))));
+    for (let k = 0; k < drops; k++) this.dropOrb(c.clone().add(new V3(rand(-2, 2), 0, rand(-2, 2))), ++this.orbSeq);
   }
 
-  dropOrb(p) {
+  dropOrb(p, id = ++this.orbSeq) {
     const m = new THREE.Mesh(this.orbGeo, this.orbMat);
     p.y = Math.max(G.world.groundY(p.x, p.z, p.y) + 0.8, 0.8);
     m.position.copy(p);
     this.scene.add(m);
-    this.orbs.push({ mesh: m, pos: p, life: 25, t: rand(0, 6) });
+    this.orbs.push({ mesh: m, pos: p, life: 25, t: rand(0, 6), id });
+  }
+  takeOrb(id) {
+    const o = this.orbs.find((q) => q.id === id);
+    if (o) o.life = 0;
   }
 
   // ------------------------------------------------------------------ attacks
@@ -494,8 +581,8 @@ export class Enemies {
     if (end.y < 0.3) G.fx.decal('scorch', end.x, end.z, 0.9, 12);
     G.audio.play('laser', 0.05);
   }
-  fireSonic(e, origin, maxR = 20, dmg = 11) {
-    const c = origin.clone();
+  fireSonic(e, origin, maxR = 20, dmg = 11) { this.addSonic(origin.clone(), maxR, dmg); }
+  addSonic(c, maxR, dmg) {
     const ring = { c, r: 0.5, maxR, speed: 15, hit: false, hitCr: new Set(), dmg };
     this.sonics.push(ring);
     for (const [y, k] of [[0, 1], [0.9, 0.8], [1.8, 0.6]]) {
@@ -505,7 +592,8 @@ export class Enemies {
   }
   fireMissile(e, from) {
     const vel = new V3(rand(-4, 4), 14, rand(-4, 4));
-    G.proj.spawn('missile', from, vel, { owner: 'enemy', dmg: 16, source: e, life: 6 });
+    // target: in co-op, every copy of the missile homes on the player it was fired at
+    G.proj.spawn('missile', from, vel, { owner: 'enemy', dmg: 16, source: e, life: 6, target: G.player.pid });
   }
   // a lobbed glob of oil that leaves a slick where it lands
   fireOil(e, from, at) {
@@ -520,11 +608,10 @@ export class Enemies {
   // noAI: robots keep their physics (knockback, falling) but don't think, attack or spawn;
   // used while an ultimate cutscene plays
   update(dt, { noAI = false } = {}) {
-    const P = G.player, W = G.world, fx = G.fx;
-    const pp = P.pos;
+    const P = G.player, W = G.world;
     const crystalCols = G.crystals.colliders();
     for (const e of this.list.slice()) {
-      if (e.dead) continue;
+      if (e.dead || e.rival != null) continue;
       e.t += dt;
       e.stun = Math.max(0, e.stun - dt);
       e.topple = Math.max(0, e.topple - dt);
@@ -534,15 +621,17 @@ export class Enemies {
       if (e.burn > 0) {
         e.burn -= dt;
         e.hp -= 7 * dt;
-        if (Math.random() < 0.5) fx.fire(this.center(e, _v), 0.5, 1);
         if (e.hp <= 0) { this.kill(e); continue; }
       }
       const disabled = e.stun > 0 || e.tied > 0 || e.caged || e.grabbed || e.thrown || e.lifted > 0;
 
       // ---------- physics
+      if (e.launched) this.launchTick(e);
       if (!e.grabbed && e.lifted <= 0) {
+        const py = e.pos.y;
         e.pos.addScaledVector(e.kv, dt);
-        const gy = W.groundY(e.pos.x, e.pos.z, e.pos.y);
+        // (from where it was before this step, so a fast fall onto a roof lands on it)
+        const gy = W.groundY(e.pos.x, e.pos.z, Math.max(py, e.pos.y));
         if (e.flying && !e.thrown && e.hp > 0) {
           e.kv.multiplyScalar(Math.exp(-3 * dt));
           if (e.fallDmg) e.fallDmg = false;
@@ -568,12 +657,16 @@ export class Enemies {
       }
 
       // ---------- AI
-      const toP = _v3.set(pp.x - e.pos.x, 0, pp.z - e.pos.z);
+      // co-op: each robot hunts one of the players (G.player stands in for it while it thinks)
+      const T = G.mp ? G.mp.targetFor(e) : P;
+      const toP = _v3.set(T.pos.x - e.pos.x, 0, T.pos.z - e.pos.z);
       const dist = toP.length();
       if (!disabled && !G.over && !noAI) {
         const wantYaw = Math.atan2(toP.x, toP.z);
         e.yaw = turnToward(e.yaw, wantYaw, (e.boss ? 1.2 : 6) * dt);
-        this.think(e, dt, dist, toP);
+        G.player = T;
+        try { this.think(e, dt, dist, toP); } finally { G.player = P; }
+        if (T !== P) T.afterThink();
       }
       // stuck → detour sideways for a moment
       if (!noAI) e.stuckT += dt;
@@ -583,7 +676,7 @@ export class Enemies {
       }
       // separation
       for (const o of this.list) {
-        if (o === e || o.dead || o.grabbed || e.grabbed) continue;
+        if (o === e || o.dead || o.grabbed || e.grabbed || o.rival != null) continue;
         const dx = e.pos.x - o.pos.x, dz = e.pos.z - o.pos.z, rr = e.radius + o.radius, d2 = dx * dx + dz * dz;
         if (d2 < rr * rr && d2 > 1e-6 && Math.abs(e.pos.y - o.pos.y) < 2) {
           const d = Math.sqrt(d2), push = (rr - d) * 0.5;
@@ -592,12 +685,41 @@ export class Enemies {
       }
 
       // ---------- visuals
-      this.animate(e, dt, disabled);
+      // (purely cosmetic, so a co-op host doesn't send it: guests animate their own copies)
+      if (G.mp) G.mp.as(null, () => this.animate(e, dt, disabled));
+      else this.animate(e, dt, disabled);
     }
 
-    // sonic rings
+    if (!noAI) this.tickSonics(dt, P);
+    this.tickOrbs(dt, P);
+    if (!noAI) this.waves.update(dt);
+  }
+
+  // a guest moves its stand-ins toward where the host last said they were, and animates them
+  updateReplicas(dt) {
+    const me = G.me;
+    for (const e of this.list) {
+      if (!e.net) continue;
+      e.t += dt;
+      const n = e.net;
+      n.age += dt;
+      if (me.held?.ref !== e) { // the one in our own fists goes where we carry it
+        _v.copy(n.p).addScaledVector(n.v, Math.min(n.age, 0.25));
+        if (e.pos.distanceToSquared(_v) > 64) e.pos.copy(_v);
+        else e.pos.lerp(_v, 1 - Math.exp(-dt * 12));
+        e.yaw += wrapAngle(n.yaw - e.yaw) * (1 - Math.exp(-dt * 12));
+      }
+      const disabled = e.stun > 0 || e.tied > 0 || e.caged || e.grabbed || e.thrown || e.lifted > 0;
+      this.animate(e, dt, disabled);
+    }
+    this.tickSonics(dt, me);
+    this.tickOrbs(dt, me);
+  }
+
+  // sonic rings (each machine checks its own player against its copy of the ring)
+  tickSonics(dt, P) {
     const pc = P.center(new V3());
-    for (let i = noAI ? -1 : this.sonics.length - 1; i >= 0; i--) {
+    for (let i = this.sonics.length - 1; i >= 0; i--) {
       const s = this.sonics[i];
       s.r += s.speed * dt;
       const d = Math.hypot(pc.x - s.c.x, pc.z - s.c.z);
@@ -611,24 +733,25 @@ export class Enemies {
       }
       if (s.r > s.maxR) this.sonics.splice(i, 1);
     }
+  }
 
-    // orbs
+  tickOrbs(dt, P) {
+    const fx = G.fx, pc = P.center(new V3());
     for (let i = this.orbs.length - 1; i >= 0; i--) {
       const o = this.orbs[i];
       o.t += dt; o.life -= dt;
       o.mesh.position.set(o.pos.x, o.pos.y + Math.sin(o.t * 3) * 0.2, o.pos.z);
       o.mesh.scale.setScalar(o.life < 3 ? (Math.sin(o.t * 20) > 0 ? 1 : 0.4) : 1 + Math.sin(o.t * 5) * 0.1);
       if (Math.random() < 0.2) fx.emit('add', o.mesh.position, { count: 1, color: 0x39ff7a, spread: 0.5, up: 1.5, life: [0.3, 0.6], size: [0.1, 0.2], intensity: 2 });
-      if (o.pos.distanceTo(pc) < P.radius + 1.3) {
+      if (o.life > 0 && !P.down && o.pos.distanceTo(pc) < P.radius + 1.3) {
         P.hp = Math.min(P.maxHp, P.hp + (P.form === 'boy' ? 30 : 60));
         G.audio.play('pickup');
         fx.emit('add', o.pos, { count: 20, color: 0x39ff7a, spread: 4, life: [0.3, 0.6], size: [0.1, 0.2], intensity: 2.5 });
         o.life = 0;
+        G.mp?.orbTaken(o.id);
       }
       if (o.life <= 0) { this.scene.remove(o.mesh); this.orbs.splice(i, 1); }
     }
-
-    if (!noAI) this.waves.update(dt);
   }
 
   slam(e) {
@@ -642,8 +765,10 @@ export class Enemies {
     e.thrown = false; e.fallDmg = false;
     e.kv.set(0, 0, 0);
     e.stun = Math.max(e.stun, 1);
-    if (wasThrown) this.aoe(c, 3.5, 30, { exclude: e, knock: 8, up: 4 });
-    this.damage(e, wasThrown ? 50 : 15, {});
+    // (e.dropDmg: dropped from a height by Cinderskull's Sky Carry: the fall's damage, by height)
+    const drop = e.dropDmg; e.dropDmg = undefined;
+    if (wasThrown && drop == null) this.aoe(c, 3.5, 30, { exclude: e, knock: 8, up: 4 });
+    this.damage(e, drop ?? (wasThrown ? 50 : 15), {});
   }
 
   think(e, dt, dist, toP) {
@@ -732,7 +857,7 @@ export class Enemies {
     if ((frac < 0.66 && e.summoned < 1) || (frac < 0.33 && e.summoned < 2)) {
       e.summoned++;
       for (let k = 0; k < 4; k++) this.spawn('skitter', e.pos.x + rand(-4, 4), e.pos.z + rand(-4, 4));
-      G.hud.toast('The Warden deploys skitters!', 1.6);
+      say('toast', 'The Warden deploys skitters!', 1.6);
     }
     if (e.act) {
       const a = e.act;
@@ -774,7 +899,7 @@ export class Enemies {
     const kind = pick(options);
     e.act = { kind, t: 0 };
     if (kind === 'lasers') { e.act.offs = [new V3(-3, 0, 0), new V3(0, 0, 0), new V3(3, 0, 0)]; e.act.pts = e.act.offs.map((o) => pc.clone().add(o)); G.audio.play('laserCharge'); }
-    if (kind === 'stomp') { e.kv.y = 0; G.hud.toast('The Warden rears up!', 0.8); }
+    if (kind === 'stomp') { e.kv.y = 0; say('toast', 'The Warden rears up!', 0.8); }
     e.cd = rand(2.2, 3.4);
   }
 
@@ -786,7 +911,7 @@ export class Enemies {
     if ((frac < 0.66 && e.summoned < 1) || (frac < 0.33 && e.summoned < 2)) {
       e.summoned++;
       for (let k = 0; k < 3; k++) this.spawn('soaker', e.pos.x + rand(-5, 5), e.pos.z + rand(-5, 5));
-      G.hud.toast('The Tidecaller calls in soakers!', 1.6);
+      say('toast', 'The Tidecaller calls in soakers!', 1.6);
     }
     if (e.act) {
       const a = e.act;
@@ -830,7 +955,7 @@ export class Enemies {
     if (dist < 14) options.push('flood', 'flood');
     const kind = pick(options);
     e.act = { kind, t: 0 };
-    if (kind === 'flood') G.hud.toast('The Tidecaller rears up!', 0.8);
+    if (kind === 'flood') say('toast', 'The Tidecaller rears up!', 0.8);
     if (kind === 'torrent') G.audio.play('laserCharge', 0.2);
     e.cd = rand(2.0, 3.2);
   }
@@ -847,7 +972,7 @@ export class Enemies {
         const back = new V3(e.pos.x - Math.sin(e.yaw) * 2.5, 0, e.pos.z - Math.cos(e.yaw) * 2.5);
         for (let k = 0; k < lay; k++) this.spawn('skitter', back.x + rand(-2, 2), back.z + rand(-2, 2));
         G.fx.emit('norm', back.clone().setY(1), { add: false, count: 20, color: 0x0a0a0c, spread: 4, up: 3, life: [0.4, 0.8], size: [0.2, 0.4], grav: -15 });
-        G.hud.toast('The Rustmother lays a brood!', 1.4);
+        say('toast', 'The Rustmother lays a brood!', 1.4);
       }
     }
     if (e.act) {
@@ -895,7 +1020,7 @@ export class Enemies {
     if (dist < 24 && dist > 5) options.push('pounce', 'pounce');
     const kind = pick(options);
     e.act = { kind, t: 0 };
-    if (kind === 'pounce') G.hud.toast('The Rustmother crouches to pounce!', 0.8);
+    if (kind === 'pounce') say('toast', 'The Rustmother crouches to pounce!', 0.8);
     e.cd = rand(1.8, 3.0);
   }
 
@@ -953,6 +1078,7 @@ export class Enemies {
       P.tie.position.y = e.flying ? 0 : e.height * 0.5 + Math.sin(e.t * 6) * 0.15;
       P.tie.rotation.y += dt * 4;
     }
+    if (e.burn > 0 && Math.random() < 0.5) G.fx.fire(this.center(e, _v), 0.5, 1);
     if (e.stun > 0 && !e.caged && !e.tied && Math.random() < 0.3) {
       const a = e.t * 6;
       G.fx.emit('add', new V3(e.pos.x + Math.cos(a) * 0.5, e.pos.y + (e.flying ? 0.8 : e.height + 0.3), e.pos.z + Math.sin(a) * 0.5), { count: 1, color: 0xffe060, spread: 0.1, life: [0.2, 0.3], size: [0.12, 0.18], intensity: 2.5 });
@@ -971,6 +1097,13 @@ export class Enemies {
 }
 
 // ------------------------------------------------------------------ waves
+// clearing a wave patches the kid up (or banks a full heal for when the alien times out)
+export function healAfterWave(P) {
+  if (P.down) return;
+  if (P.form === 'boy') P.hp = P.maxHp;
+  else P.boyHp = 100;
+}
+
 class Waves {
   constructor(en) {
     this.en = en; this.i = -1; this.state = 'idle'; this.t = 0; this.queue = []; this.spawnT = 0;
@@ -982,7 +1115,7 @@ class Waves {
     if (this.i >= WAVES.length) { this.state = 'done'; G.gameOver(true); return; }
     const w = WAVES[this.i];
     this.queue = [];
-    const mult = G.diff?.count ?? 1;
+    const mult = (G.diff?.count ?? 1) * (G.mp?.waveScale ?? 1); // co-op: more robots per extra player
     for (const k in w.list) {
       const n = isBossType(k) ? w.list[k] : Math.max(1, Math.round(w.list[k] * mult));
       for (let q = 0; q < n; q++) this.queue.push(k);
@@ -996,13 +1129,13 @@ class Waves {
     const firstOfLevel = this.i === 0 || WAVES[this.i - 1].level !== w.level;
     this.state = 'intro'; this.t = firstOfLevel ? 4.4 : 3.2;
     if (firstOfLevel) {
-      G.hud.banner(`LEVEL ${w.level + 1}`, lvl.name, 2.2, '#39ff7a');
-      setTimeout(() => G.hud.banner(`WAVE ${this.i + 1}`, w.name, 2.2, '#ffffff'), 2200);
-    } else G.hud.banner(boss ? 'BOSS' : `WAVE ${this.i + 1}`, w.name, 3, boss ? '#ff4a8a' : '#ffffff');
+      say('banner', `LEVEL ${w.level + 1}`, lvl.name, 2.2, '#39ff7a');
+      setTimeout(() => say('banner', `WAVE ${this.i + 1}`, w.name, 2.2, '#ffffff'), 2200);
+    } else say('banner', boss ? 'BOSS' : `WAVE ${this.i + 1}`, w.name, 3, boss ? '#ff4a8a' : '#ffffff');
     G.audio.play(boss ? 'bossRoar' : 'wave');
     G.world.setRain(!!w.rain && !(G.ult?.rainHold > 0));
-    if (w.rain) setTimeout(() => G.hud.toast('A storm rolls in…', 1.8), 1200);
-    if (w.hint) setTimeout(() => G.hud.toast(w.hint, 4.5), w.rain ? 3300 : firstOfLevel ? 2600 : 1600);
+    if (w.rain) setTimeout(() => say('toast', 'A storm rolls in…', 1.8), 1200);
+    if (w.hint) setTimeout(() => say('toast', w.hint, 4.5), w.rain ? 3300 : firstOfLevel ? 2600 : 1600);
   }
   get raining() { return !!WAVES[Math.max(0, Math.min(this.i, WAVES.length - 1))]?.rain; }
   spawnOne() {
@@ -1028,10 +1161,10 @@ class Waves {
         this.state = 'clear'; this.t = 6;
         const bonus = 500 * (this.i + 1);
         G.score += bonus;
-        if (this.i < WAVES.length - 1) G.hud.banner(WAVES[this.i + 1].level !== WAVES[this.i].level ? `LEVEL ${WAVES[this.i].level + 1} CLEAR` : 'WAVE CLEAR', `+${bonus} bonus`, 3, '#39ff7a');
+        if (this.i < WAVES.length - 1) say('banner', WAVES[this.i + 1].level !== WAVES[this.i].level ? `LEVEL ${WAVES[this.i].level + 1} CLEAR` : 'WAVE CLEAR', `+${bonus} bonus`, 3, '#39ff7a');
         G.audio.play('pickup');
-        if (G.player.form === 'boy') G.player.hp = G.player.maxHp;
-        else G.player.boyHp = 100;
+        healAfterWave(G.player);
+        G.mp?.healAll();
       }
     } else if (this.state === 'clear') {
       this.t -= dt;

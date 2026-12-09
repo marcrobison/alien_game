@@ -483,6 +483,20 @@ export function buildCinderskull() {
         for (let i = 0; i < 2; i++) { arms[i].A.rotation.set(-0.3 * p, 0, (i ? -1 : 1) * 1.4 * p); }
         torso.rotation.x = -0.25 * p;
       } else torso.rotation.y = 0;
+      // his flair moves (st.cgA, from Player.updateCgrab): 1 holding someone in front of him, 2 arms
+      // driven forward (the tackle, the dive, the throw), 3 heaved up overhead, 4 flung wide
+      const ga = st.cgA | 0;
+      if (ga) {
+        for (let i = 0; i < 2; i++) {
+          const s = i ? -1 : 1;
+          if (ga === 1) { arms[i].A.rotation.set(-0.8, 0, -s * 0.28); arms[i].E.rotation.x = -0.55; }
+          else if (ga === 2) { arms[i].A.rotation.set(-1.5, 0, -s * 0.12); arms[i].E.rotation.x = -0.1; }
+          else if (ga === 3) { arms[i].A.rotation.set(-2.95, 0, s * 0.25); arms[i].E.rotation.x = -0.45; }
+          else { arms[i].A.rotation.set(-0.25, 0, s * 1.3); arms[i].E.rotation.x = -0.25; }
+        }
+        if (ga === 2) torso.rotation.x += 0.3;
+        if (ga === 3) torso.rotation.x -= 0.2;
+      }
       // transformation cutscene: hunched over in the green glow, then rears back, flings his
       // arms wide and roars fire (the flame head is driven through st.flare)
       r.roar = 0;
@@ -716,6 +730,28 @@ export function buildQuadbrute() {
         const x = lerp(lerp(-1.2, -2.9, up), -0.7, down);
         for (const a of arms) { a.A.rotation.set(x, 0, a.rest * 0.35); a.E.rotation.x = -0.2 * (1 - down); }
         torso.rotation.x += -0.2 * up * (1 - down) + 0.3 * down;
+      }
+      if (st.cling) {
+        // hanging on a building's face (about his radius out from it): the upper pair reaches
+        // overhead and the lower pair to shoulder height, arms near straight so the fists land on
+        // the wall's surface rather than inside it; feet braced against it, a slow sway
+        const sw = Math.sin((st.t || 0) * 2.2) * 0.04;
+        // climbing (st.climb runs while he moves): the hands walk up the face in diagonal pairs
+        const cl = st.climb || 0, step = (a) => Math.sin(cl + (arms.indexOf(a) % 3 === 0 ? 0 : Math.PI));
+        torso.rotation.x = 0.3;
+        torso.rotation.y = 0;
+        hips.position.y = 1.55;
+        arms.forEach((a, i) => {
+          const up = i < 2;
+          a.A.rotation.set((up ? -3.05 + sw : -2.8 - sw) + 0.3 * step(a), 0, a.s * (up ? 0.32 : 0.45));
+          a.E.rotation.x = up ? -0.1 : -0.25;
+        });
+        legs[0].rotation.x = -0.8 + sw + 0.3 * Math.sin(cl); legs[1].rotation.x = -0.55 - sw - 0.3 * Math.sin(cl);
+      } else if (st.plunge) {
+        // plunging: all four fists clasped overhead, knees up, ready to hammer down
+        arms.forEach((a, i) => { const up = i < 2; a.A.rotation.set(up ? -2.95 : -2.55, 0, -a.s * (up ? 0.28 : 0.1)); a.E.rotation.x = -0.3; });
+        legs[0].rotation.x = -0.9; legs[1].rotation.x = -0.4;
+        torso.rotation.x += 0.15;
       }
       // transformation cutscene: hunched, then rears up flexing all four arms with a bellow,
       // then swings them round in front for a thunderclap
@@ -1071,6 +1107,19 @@ export function buildShardjaw() {
   add(hammer, gem(0.045, 0.2, 0.045, { seed: 91 }), crystal, 0, -0.1, 0);
   add(hammer, gem(0.42, 0.22, 0.24, { c: 0.38, seed: 92 }), crystalDeep, 0, -0.38, 0);
   hammer.scale.setScalar(0.001); hammer.visible = false;
+  // the gem sword (sword mode): a faceted crystal blade on a glowing core, jagged shards along its
+  // flats and a cut-gem guard; the blade runs along the forearm (-y in the gauntlet's frame)
+  const sword = pivot(arms[1].E, 0, -0.62, 0);
+  add(sword, gem(0.032, 0.1, 0.032, { seed: 94 }), crystalDeep, 0, 0.0, 0);
+  add(sword, gem(0.17, 0.035, 0.06, { c: 0.45, seed: 95 }), crystalDeep, 0, -0.13, 0);
+  add(sword, gem(0.075, 0.6, 0.02, { top: 0.9, bot: 1, tipBot: 0.34, c: 0.25, jit: 0.05, seed: 96 }), crystal, 0, -0.78, 0);
+  const swCore = add(sword, gem(0.024, 0.52, 0.009, { tipBot: 0.24, c: 0.2, jit: 0.02, seed: 97 }), accent, 0, -0.78, 0);
+  swCore.castShadow = false;
+  for (const [s, y, k] of [[1, -0.55, 1], [-1, -0.82, 0.8], [1, -1.08, 0.6]]) {
+    const sh = add(sword, gem(0.022 * k, 0.1 * k, 0.015, { tipBot: 0.09 * k, c: 0.3, seed: 98 + y * 10 }), crystalDeep, s * 0.085, y, 0);
+    sh.rotation.z = s * 0.55;
+  }
+  sword.scale.setScalar(0.001); sword.visible = false;
   // crack lines (shown as sonic damage accumulates)
   const cracks = [];
   const crackDefs = [[torso, 0.28, 0.8, 0.2, 0.5], [arms[0].E, 0.02, -0.25, 0.145, -0.7], [arms[1].E, -0.03, -0.3, 0.145, 1.1], [arms[0].A, 0, -0.2, 0.09, 0.3],
@@ -1096,7 +1145,27 @@ export function buildShardjaw() {
       if (st.air) { legs[0].rotation.x = -0.35; legs[1].rotation.x = 0.2; }
       const p = pulse(st.atkT);
       let bladeT = 0, hamT = 0;
-      if (st.atk === 'shard') { arms[1].A.rotation.set(-1.5 * p, 0, -0.15); torso.rotation.y = -0.3 * p; bladeT = p; }
+      const swd = st.sword > 0.5;
+      if (swd) { arms[1].A.rotation.set(-1.0 - w.armA * 0.15, 0, -0.35); arms[1].E.rotation.x = -0.45; arms[0].A.rotation.z = 0.3; sword.rotation.set(-0.15, 0, 0); }
+      if (st.atk === 'sw1' || st.atk === 'sw2') {
+        // gem sword, two sweeps: right to left, then back again; the body turns through each
+        const t = st.atkT, wind = ss(0, 0.25, t), cut = ss(0.2, 0.5, t), k = 1 - ss(0.68, 1, t), d = st.atk === 'sw1' ? 1 : -1;
+        torso.rotation.y = d * (-0.85 * wind + 1.75 * cut) * k;
+        torso.rotation.x = 0.12 * cut * k;
+        arms[1].A.rotation.set(-1.25 - 0.2 * cut, 0, (-0.7 + 0.5 * cut) * k * d - 0.2);
+        arms[1].E.rotation.x = -0.35;
+        sword.rotation.set(-0.3, 0, 0);
+        arms[0].A.rotation.set(-0.5 * k, 0, 0.5);
+      } else if (st.atk === 'sw3') {
+        // ...and the finisher: lifted two-handed overhead and brought down with the whole body
+        const t = st.atkT, raise = ss(0, 0.38, t), slam = ss(0.38, 0.55, t), k = 1 - ss(0.78, 1, t);
+        const ax = lerp(-3.0 * raise, -0.85, slam) * k - 1.0 * (1 - k);
+        hips.position.y -= 0.22 * slam * k;
+        torso.rotation.x = (-0.3 * raise + 0.75 * slam) * k;
+        arms[1].A.rotation.set(ax, 0, -0.2); arms[1].E.rotation.x = -0.3;
+        arms[0].A.rotation.set(ax * 0.9, 0, 0.45); arms[0].E.rotation.x = -0.5;
+        sword.rotation.set(-0.3, 0, 0);
+      } else if (st.atk === 'shard') { arms[1].A.rotation.set(-1.5 * p, 0, -0.15); torso.rotation.y = -0.3 * p; bladeT = p; }
       else if (st.atk === 'wall') { for (const a of arms) { a.A.rotation.set(-1.0 * p, 0, a.s * 0.4 * p); a.E.rotation.x = -0.5 * p; } torso.rotation.x = 0.25 * p; }
       else if (st.atk === 'cage') { arms[0].A.rotation.set(-1.55 * p, 0, 0.1); arms[0].E.rotation.x = 0; }
       else if (st.atk === 'hammer') {
@@ -1105,6 +1174,17 @@ export function buildShardjaw() {
         arms[1].A.rotation.set(-2.9 * up - 0.4 * (1 - up), 0, -0.1);
         arms[1].E.rotation.x = -0.3 * up;
         torso.rotation.x = t > 0.5 ? 0.35 * (1 - up) : -0.15 * up;
+      } else if (st.atk === 'spire') {
+        // SPIRE LAUNCH: both gauntlets driven down into the street, then flung up with the spike
+        const t = st.atkT, down = ss(0, 0.2, t) * (1 - ss(0.3, 0.5, t)), up = ss(0.3, 0.5, t) * (1 - ss(0.8, 1, t));
+        hips.position.y -= 0.35 * down;
+        torso.rotation.x = 0.55 * down - 0.2 * up;
+        for (const a of arms) { a.A.rotation.set(-0.5 * down - 2.8 * up, 0, a.s * (0.1 + 0.3 * up)); a.E.rotation.x = -0.5 * down - 0.2 * up; }
+      } else if (st.atk === 'spireUp') {
+        // ...and at the top, arms raised wide, conducting the ring of shards in on it
+        const k = 1 - ss(0.7, 1, st.atkT);
+        torso.rotation.x = -0.25 * k;
+        for (const a of arms) { a.A.rotation.set(-2.5 * k, 0, a.s * (0.15 + 0.75 * k)); a.E.rotation.x = -0.35 * k; }
       }
       if (st.prism) {
         for (const a of arms) { a.A.rotation.set(-1.35, a.s * -0.6, a.s * -0.3); a.E.rotation.x = -1.2; }
@@ -1148,6 +1228,9 @@ export function buildShardjaw() {
         introGlow = Math.max(introGlow, 0.4 * kneel + 0.9 * flare + 0.4 * raise);
       } else if (st.intro == null) { head.rotation.x = 0; for (const c of crest) c.scale.setScalar(1); }
       blade.visible = bladeT > 0.02; blade.scale.y = lerp(blade.scale.y, bladeT * 4, 1 - Math.exp(-dt * 20));
+      const swT = swd && !hamT ? 1 : 0;
+      sword.visible = swT > 0 || sword.scale.x > 0.02;
+      sword.scale.setScalar(lerp(sword.scale.x, swT, 1 - Math.exp(-dt * (swT ? 16 : 10))));
       hammer.visible = hamT > 0 || hammer.scale.x > 0.02;
       hammer.scale.setScalar(lerp(hammer.scale.x, hamT, 1 - Math.exp(-dt * (hamT ? 18 : 8))));
       // cracks & regrowth

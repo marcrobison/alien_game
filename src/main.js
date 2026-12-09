@@ -18,8 +18,11 @@ import { Player, Crystals, FORMS } from './player.js';
 import { Watch } from './watch.js';
 import { Cutscene } from './cutscene.js';
 import { Ultimate } from './ultimate.js';
+import { SkyhookCut } from './skyhook.js';
 import { Combo } from './combo.js';
 import { DIFFS, loadDifficulty, saveDifficulty } from './difficulty.js';
+import { Net } from './net.js';
+import { Multiplayer, KO_GOAL, SLOT_COLORS } from './mp.js';
 import { V3, clamp, damp, dirFromYaw } from './util.js';
 
 const canvas = document.getElementById('game');
@@ -84,14 +87,27 @@ scene.add(sun, sun.target);
 G.audio = Sfx;
 G.hud = Hud.init();
 G.fx = new Effects(scene);
-G.world = new World(scene);
+// The city is built from a fixed seed, so every player in a multiplayer game walks the same
+// streets and the same trees and cars have the same ids. (Everything after the build stays random.)
+{
+  const random = Math.random;
+  let a = 0x51a7e;
+  Math.random = () => { // mulberry32
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  try { G.world = new World(scene); } finally { Math.random = random; }
+}
 G.proj = new Projectiles(scene);
 G.crystals = new Crystals(scene);
 G.enemies = new Enemies(scene);
-G.player = new Player(scene);
+G.player = G.me = new Player(scene);
 G.watch = new Watch();
 G.cine = new Cutscene();
 G.ult = new Ultimate();
+G.skycut = new SkyhookCut();
 G.combo = Combo.init();
 G.diff = DIFFS[loadDifficulty()];
 Input.init(canvas);
@@ -201,11 +217,24 @@ function start() {
   G.hud.show(true);
   G.running = true;
   Input.lock();
-  G.enemies.waves.start();
-  G.hud.toast('Robots inbound! Press Q to pop up the watch dial.', 3.5);
+  const mp = G.mp;
+  if (!mp) {
+    G.enemies.waves.start();
+    G.hud.toast('Robots inbound! Press Q to pop up the watch dial.', 3.5);
+    return;
+  }
+  if (mp.coop) {
+    if (mp.host) G.enemies.waves.start(); // the host runs the waves; guests see them
+    G.hud.toast('Co-op: robots inbound! Stick together. (Click the game to grab the mouse.)', 4);
+  } else {
+    document.querySelector('#topright .sub').textContent = 'KNOCKOUTS';
+    G.hud.setWave('VERSUS', `First to ${KO_GOAL} knockouts wins`);
+    G.hud.toast('Versus: knock the others out! (Click the game to grab the mouse.)', 4);
+  }
 }
 $('startBtn').addEventListener('click', start);
 function resume() {
+  if (G.mpMenu) { G.mpMenu = false; G.mp.menu = false; $('pause').classList.add('hidden'); Input.lock(); return; }
   if (!G.paused) return;
   G.paused = false;
   $('pause').classList.add('hidden');
@@ -215,25 +244,125 @@ $('pause').addEventListener('click', resume);
 canvas.addEventListener('click', () => { if (G.running && !G.paused && !G.over && !Input.locked) Input.lock(); });
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === canvas) hadLock = true;
-  else if (hadLock && G.running && !G.over && !G.paused) pause();
+  else if (hadLock && G.running && !G.over && !G.paused && !G.mpMenu) {
+    // Esc while Quadbrute aims a leap calls the leap off rather than pausing (the browser takes
+    // the mouse back either way; a click on the game grabs it again)
+    const P = G.player;
+    if (P.cancelLeap('Leap called off · click to grab the mouse again') || performance.now() - (P._cancelAt || 0) < 400) return;
+    if (G.ult.cancelAim('Ultimate held back · click to grab the mouse again')) return; // (likewise aiming an ultimate)
+    pause();
+  }
 });
-function pause() { G.paused = true; $('pause').classList.remove('hidden'); }
+// multiplayer can't stop the clock for everyone: the menu just lets go of the controls
+function pause() {
+  if (G.mp) {
+    G.mpMenu = true; G.mp.menu = true;
+    $('pauseTitle').textContent = 'MENU';
+    $('pauseSub').textContent = 'The game keeps running for everyone else. Click to jump back in.';
+  } else G.paused = true;
+  $('pause').classList.remove('hidden');
+}
 addEventListener('keydown', (e) => {
-  if (e.code === 'KeyP' && G.running && !G.over) { if (G.paused) resume(); else { pause(); document.exitPointerLock?.(); } }
+  if (e.code === 'KeyP' && G.running && !G.over) { if (G.paused || G.mpMenu) resume(); else { pause(); document.exitPointerLock?.(); } }
 });
-G.gameOver = (won) => {
+// info (multiplayer): {winner} in versus, {lost: reason} when the connection or host is gone
+G.gameOver = (won, info = {}) => {
   if (G.overShown) return;
   G.overShown = true;
   G.over = true;
+  if (G.ult.active) G.ult.finish(); // (multiplayer: the match can end mid-ultimate)
   document.exitPointerLock?.();
   $('over').classList.remove('hidden');
-  $('overTitle').textContent = won ? 'CITY SAVED' : 'GAME OVER';
+  $('pause').classList.add('hidden');
+  let title = won ? 'CITY SAVED' : 'GAME OVER';
+  let sub = won ? `All three bosses are scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
+  if (G.mp) {
+    if (info.lost) { title = 'DISCONNECTED'; sub = info.lost; }
+    else {
+      G.mp.over(won, info);
+      ({ title, sub } = G.mp.overText(won, info));
+    }
+  }
+  $('overTitle').textContent = title;
   $('overTitle').style.color = won ? '#39ff7a' : '#ff4a4a';
-  $('overSub').textContent = won ? `All three bosses are scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
+  $('overSub').textContent = sub;
   if (G.combo.best >= 5) $('overSub').textContent += ` · Best combo: ${G.combo.best} hits`;
   if (won) Sfx.play('victory');
 };
 $('restartBtn').addEventListener('click', () => location.reload());
+
+// ------------------------------------------------------------------ multiplayer lobby
+const lobby = { name: $('mpName'), code: $('mpCode'), box: $('mpLobby'), room: $('mpRoom'), mode: $('mpMode'), list: $('mpPlayers'), start: $('mpStart'), note: $('mpNote') };
+lobby.name.value = localStorage.getItem('hourglass.name') || '';
+lobby.name.addEventListener('change', () => localStorage.setItem('hourglass.name', lobby.name.value.trim()));
+const note = (msg, bad = false) => { lobby.note.textContent = msg; lobby.note.classList.toggle('bad', bad); };
+function showLobby() {
+  const inRoom = !!Net.room;
+  lobby.box.classList.toggle('hidden', !inRoom);
+  $('mpJoinRow').classList.toggle('hidden', inRoom);
+  $('startBtn').disabled = inRoom;
+  if (!inRoom) return;
+  lobby.room.textContent = Net.room;
+  lobby.mode.textContent = Net.mode === 'versus' ? `VERSUS · first to ${KO_GOAL} knockouts` : 'CO-OP · the robot waves, together';
+  lobby.list.replaceChildren(...Net.players.map((p) => {
+    const li = document.createElement('li');
+    li.textContent = p.name + (p.id === Net.hostId ? ' (host)' : '') + (p.id === Net.id ? ' (you)' : '');
+    li.style.color = SLOT_COLORS[p.id % 4];
+    return li;
+  }));
+  const ready = Net.players.length >= 2;
+  lobby.start.classList.toggle('hidden', !Net.isHost);
+  lobby.start.disabled = !ready;
+  note(Net.isHost ? (ready ? 'Everyone in? Start when ready (the difficulty slider applies to everyone).' : 'Share the code: friends open this page and join with it.') : 'Waiting for the host to start…');
+}
+async function connectThen(msg) {
+  const name = lobby.name.value.trim();
+  localStorage.setItem('hourglass.name', name);
+  try {
+    await Net.connect();
+  } catch (err) { note(err.message, true); return; }
+  Net.send({ ...msg, name });
+}
+$('mpHostCoop').addEventListener('click', () => connectThen({ t: 'host', mode: 'coop' }));
+$('mpHostVs').addEventListener('click', () => connectThen({ t: 'host', mode: 'versus' }));
+$('mpJoin').addEventListener('click', () => {
+  const code = lobby.code.value.trim().toUpperCase();
+  if (!/^[A-Z]{4}$/.test(code)) { note('Room codes are four letters.', true); return; }
+  connectThen({ t: 'join', room: code });
+});
+lobby.code.addEventListener('keydown', (e) => { if (e.key === 'Enter') $('mpJoin').click(); });
+lobby.start.addEventListener('click', () => Net.send({ t: 'start', opts: { diff: +diffIn.value } }));
+Net.on.room = showLobby;
+Net.on.players = showLobby;
+Net.on.left = showLobby;
+Net.on.err = (m) => note(m.msg, true);
+Net.on.closed = (m) => { showLobby(); note(m.why, true); };
+Net.on.drop = () => { showLobby(); note('Lost the connection to the game server.', true); };
+Net.on.start = (m) => {
+  const d = DIFFS[m.opts?.diff] ?? G.diff;
+  G.diff = d;
+  G.mp = new Multiplayer(m);
+  G.mp.placeLocal();
+  startTicker();
+  start();
+};
+
+// A background tab gets no animation frames (some browsers stop them for windows that are
+// covered or embedded, too, while still calling the page visible). In multiplayer the game has to
+// keep going anyway (the host's tab runs the robots for everyone), so whenever frames stop
+// arriving a worker's timer steps it, without rendering.
+let ticker = null, lastRaf = 0;
+function startTicker() {
+  if (ticker) return;
+  ticker = new Worker(URL.createObjectURL(new Blob(['setInterval(() => postMessage(0), 50);'], { type: 'text/javascript' })));
+  ticker.onmessage = () => {
+    if (performance.now() - lastRaf < 250) return;
+    const raw = Math.min(clock.getDelta(), 0.25);
+    const n = Math.max(1, Math.ceil(raw / 0.05));
+    for (let i = 0; i < n; i++) simulate(raw / n);
+    Input.endFrame();
+  };
+}
 
 // ------------------------------------------------------------------ camera
 const camState = { pivot: new V3(0, 2, 22), dist: 5.5, h: 1.5, fov: 65 };
@@ -242,23 +371,37 @@ function updateCamera(rdt) {
   if (G.running && !G.paused && !G.over) {
     const sens = 0.0024;
     G.camYaw -= Input.dx * sens;
-    G.camPitch = clamp(G.camPitch - Input.dy * sens, -1.25, 0.8);
+    G.camPitch = clamp(G.camPitch - Input.dy * sens, -1.25, 1.55); // (up to ~89°: straight up)
   }
   const F = FORMS[P.form];
   let dist = F.cam[0], h = F.cam[1];
+  // looking up, the camera swings in closer (so it can look nearly straight up without diving
+  // underground, and the crosshair can reach high up a wall right across a narrow gap)
+  const lookUp = clamp((G.camPitch - 0.5) / 1.05, 0, 1);
+  dist *= 1 - 0.55 * lookUp * lookUp * (3 - 2 * lookUp);
   const selecting = G.watch.state === 'selecting' || G.watch.state === 'slamming';
   if (selecting) { dist = 3.4; h = 1.9; }
   if (P.form === 'velo') dist += clamp(P.speed / 42, 0, 1) * 2;
+  dist *= 1 - 0.4 * (G.slowmoW || 0); // (slow motion: in close on the action)
   camState.dist = damp(camState.dist, dist, 5, rdt);
   camState.h = damp(camState.h, h, 5, rdt);
   const target = new V3(P.pos.x, P.pos.y + camState.h, P.pos.z);
+  if (P.cling) {
+    // hanging on a wall and looking away from it (to aim a leap): there's no room behind him,
+    // so lift the camera out and over his head
+    const k = clamp((Math.sin(G.camYaw) * P.cling.nx + Math.cos(G.camYaw) * P.cling.nz) * 1.5, 0, 1);
+    target.x += P.cling.nx * 2.5 * k; target.z += P.cling.nz * 2.5 * k; target.y += 2.2 * k;
+  }
   const k = P.form === 'velo' || P.dash ? 18 : 12;
   camState.pivot.x = damp(camState.pivot.x, target.x, k, rdt);
   camState.pivot.z = damp(camState.pivot.z, target.z, k, rdt);
   camState.pivot.y = damp(camState.pivot.y, target.y, 8, rdt);
   if (camState.pivot.distanceTo(target) > 6) camState.pivot.copy(target);
 
-  const cp = Math.cos(G.camPitch), sp = Math.sin(G.camPitch);
+  // slow motion: the shot levels out, side-on to the action (not up into the glare of the sky)
+  camState.sw = damp(camState.sw || 0, G.slowmoW || 0, 6, rdt);
+  const pitch = G.camPitch + (0.12 - G.camPitch) * camState.sw * 0.85;
+  const cp = Math.cos(pitch), sp = Math.sin(pitch);
   const fwd = new V3(Math.sin(G.camYaw) * cp, sp, Math.cos(G.camYaw) * cp);
   const right = new V3(-Math.cos(G.camYaw), 0, Math.sin(G.camYaw));
   const shoulder = selecting ? 0.25 : 0.55 + camState.dist * 0.04;
@@ -277,7 +420,7 @@ function updateCamera(rdt) {
     camera.rotation.z += (Math.random() - 0.5) * s * 0.05;
     G.shake = Math.max(0, G.shake - rdt * 2.6);
   }
-  const fov = 65 + (P.form === 'velo' ? clamp((P.speed - 15) / 27, 0, 1) * 14 : 0) - (selecting ? 8 : 0);
+  const fov = 65 + (P.form === 'velo' ? clamp((P.speed - 15) / 27, 0, 1) * 14 : 0) - (selecting ? 8 : 0) - 12 * (G.slowmoW || 0);
   camState.fov = damp(camState.fov, fov, 6, rdt);
   camera.fov = camState.fov;
   camera.updateProjectionMatrix();
@@ -313,16 +456,34 @@ function adapt(raw) {
 // 60 fps cap: high-refresh monitors would otherwise run the GPU flat out for frames nobody needs.
 const FRAME_MS = 1000 / 60;
 let lastFrame = 0;
-function frame(now = performance.now()) {
-  requestAnimationFrame(frame);
-  if (now - lastFrame < FRAME_MS - 1.5) return;
-  lastFrame = now;
-  const raw = clock.getDelta();
-  adapt(raw);
-  const rdt = Math.min(raw, 0.05);
+// A moment of slow motion (Quadbrute's Skyhook): G.slowmo = { k, hold, ease } runs the game at k
+// for hold real seconds, then eases back to full speed over ease. Its strength, 1 while held
+// down to 0 as it ends, also pushes the camera in (updateCamera).
+function slowmoK(rdt) {
+  if (G.skycut.active) { G.slowmo = null; G.slowmoW = 0; return G.skycut.k; } // (its cutscene sets the pace)
+  const s = G.slowmo;
+  if (!s) return (G.slowmoW = 0, 1);
+  s.t = (s.t || 0) + rdt;
+  if (s.t >= s.hold + s.ease) { G.slowmo = null; G.slowmoW = 0; return 1; }
+  const w = s.t < s.hold ? 1 : 1 - (s.t - s.hold) / s.ease;
+  G.slowmoW = w;
+  return 1 - (1 - s.k) * w;
+}
+function simulate(rdt) {
   if (G.running && !G.paused) {
-    const dt = rdt * G.timeScale;
+    G.rtime = (G.rtime || 0) + rdt; // (time as the player lives it: slow motion doesn't slow it)
+    G.skycut.update(rdt);
+    const dt = rdt * G.timeScale * slowmoK(rdt);
     G.time += dt;
+    if (G.skycut.active) Input.dx = Input.dy = 0; // (the Skyhook's shot holds the camera)
+    if (G.mp) {
+      G.mp.step(dt, rdt);
+      if (G.ult.active) Input.dx = Input.dy = 0; // the ultimate's shot holds the camera
+      updateCamera(rdt);
+      G.ult.camera(camera);
+      G.skycut.camera(camera);
+      return;
+    }
     if (!G.over) G.watch.update(dt, rdt);
     if (G.ult.active) {
       // ultimate cutscene: robots stop thinking but still get flung; time itself may slow or
@@ -361,6 +522,7 @@ function frame(now = performance.now()) {
       G.hud.setScore(G.score);
       G.hud.update(rdt);
       updateCamera(rdt);
+      G.skycut.camera(camera);
     }
   } else if (!G.running) {
     attractT += rdt;
@@ -370,6 +532,15 @@ function frame(now = performance.now()) {
     G.player.models.boy.anim(G.player.st, rdt);
     attractCamera(attractT);
   }
+}
+function frame(now = performance.now()) {
+  requestAnimationFrame(frame);
+  lastRaf = performance.now();
+  if (now - lastFrame < FRAME_MS - 1.5) return;
+  lastFrame = now;
+  const raw = clock.getDelta();
+  adapt(raw);
+  simulate(Math.min(raw, 0.05));
   const pp = G.player.pos;
   sun.position.copy(pp).add(SUN_OFF);
   sun.target.position.copy(pp);
@@ -378,6 +549,7 @@ function frame(now = performance.now()) {
   composer.render();
   Input.endFrame();
 }
+G.ult.warm(renderer, camera, rt);
 frame();
 
 // dev tool: ?capture records each alien's transformation cutscene as a GIF
