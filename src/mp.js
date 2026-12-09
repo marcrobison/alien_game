@@ -280,9 +280,10 @@ class Remote {
     G.ult.spectate(this, dt);
     if (!this.seen) return;
     this.age += dt;
-    // In this player's Quadbrute's fists (Player.skyhookPose puts him there), or just slammed down
-    // by it (held where it put him until his own updates catch up): not where his machine says.
-    if (this.carried && G.me.skyhook?.e !== this.rival) this.carried = false; // (the Skyhook was cut short)
+    // In this player's Quadbrute's fists (Player.skyhookPose puts him there), or his Velocirazor's
+    // funnel (Player.updateCyclone), or just slammed down by the Quadbrute (held where it put him
+    // until his own updates catch up): not where his machine says.
+    if (this.carried && G.me.skyhook?.e !== this.rival && !G.me.cyclone?.ts.some((t) => t.e === this.rival)) this.carried = false; // (the move was cut short)
     if (this.pinT > 0) this.pinT -= dt;
     if (!this.carried && !(this.pinT > 0)) {
       const want = _v.copy(this.np).addScaledVector(this.nv, Math.min(this.age, 0.15));
@@ -497,6 +498,13 @@ export class Multiplayer {
     if (this.coop || this.mute || this.ghost) return;
     this.send(pid, { k: 'hookslam', p: [r2(p.x), r2(p.y), r2(p.z)] });
   }
+  // versus: this player's Velocirazor whipped up a tornado round a rival, its foot at c
+  // (Player.startCyclone): his machine holds him in it as it lifts (Player.cycloned), till the
+  // fling (throwRival)
+  cyclone(pid, c) {
+    if (this.coop || this.mute || this.ghost) return;
+    this.send(pid, { k: 'cyclone', c: [r2(c.x), r2(c.y), r2(c.z)] });
+  }
   // guest -> host: what the guest did to a robot with its hands (Enemies.grab/release/throw/pile/tie)
   op(kind, e, arg) {
     if (!this.guest || this.mute || e.id == null) return;
@@ -513,6 +521,9 @@ export class Multiplayer {
       case 'pile': if (mine && de(d.a)?.isVector3) E.pile(e, de(d.a)); break;
       case 'tie': E.tie(e); break;
       case 'launch': if (mine && Array.isArray(d.a)) E.launch(e, clamp(+d.a[0] || 0, 0, 60), clamp(+d.a[1] || 0, 0, 3)); break;
+      // (Velocirazor's Cyclone Lift: held in the funnel here, as far up as the guest's lift has got)
+      case 'cyclone': if (!e.grabbed && de(d.a)?.isVector3) G.me.liftRobot(e, de(d.a), from); break;
+      case 'cyfling': if (!e.grabbed) G.me.flingRobot(e, clamp(+d.a || 0, 0, 60), from); break;
     }
   }
 
@@ -647,6 +658,7 @@ export class Multiplayer {
         case 'throw': if (!this.coop && r) G.me.throwUp(clamp(+d.vy || 0, 0, 60), { by: from, perM: clamp(+d.pm || 4, 0, 10), max: clamp(+d.mx || 90, 0, 150), name: String(d.n || '').slice(0, 24) }); break;
         case 'spire': if (!this.coop && r) G.me.spireLofted(from, clamp(+d.h || 0, 0, 3)); break;
         case 'hookslam': if (!this.coop && Array.isArray(d.p) && d.p.length === 3) G.me.slammed(d.p.map((n) => +n || 0)); break;
+        case 'cyclone': if (!this.coop && r && Array.isArray(d.c) && d.c.length === 3) G.me.cycloned(from, d.c.map((n) => +n || 0)); break;
         case 'orb': G.enemies.takeOrb(d.id); break;
         case 'ultgo': if (r) G.hud.toast(`${r.name} unleashed ${String(d.n).slice(0, 24)}!`, 2.2); break;
         case 'say': if (d.fn === 'banner' || d.fn === 'toast') G.hud[d.fn](...(d.a || [])); break;
@@ -683,7 +695,7 @@ export class Multiplayer {
       n.p.set(x, y, z); n.t = s.t; n.age = 0; n.yaw = yaw;
       e.hp = hp; e.maxHp = mh;
       e.grabbed = !!(fl & 1); e.thrown = !!(fl & 2); e.caged = fl & 4 ? (e.caged || true) : null;
-      e.launched = !!(fl & 16); // (up in the air off a Spire Launch: a guest's Skyhook can catch it)
+      e.launched = !!(fl & 16); // (thrown up by a flair move: a guest's Quadbrute can Skyhook it)
       e.stun = stun; e.trip = trip; e.tied = tied; e.burn = burn; e.lifted = lifted; e.topple = topple;
       e.moving = moving; e.burst = burst; e.cd = cd; e.charge = charge; e.pulse = Math.max(e.pulse || 0, pulse); e.P.rear = rear;
       e.act = ak ? { kind: ak, t: at, jumped: !!(fl & 8) } : null;

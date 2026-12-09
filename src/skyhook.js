@@ -70,7 +70,8 @@ export class SkyhookCut {
   //              straight to the hand-back (default: the Skyhook's own check)
   //   o.sound  — [catch sound, slam sound] for G.audio.play (default the Skyhook's fanfare and slam)
   //   o.subject — what the shot is framed on instead of the one doing it (a move that throws
-  //              something else into the air): { pos, facing, radius, height, center(out) }
+  //              something else into the air, or a dive): { pos, facing, radius, height, center(out) }
+  //              (it may move; o.focus is accepted as another name for it)
   start(P, e, rival, o = {}) {
     this.active = true;
     this.styleName = skyStyleName();
@@ -78,7 +79,7 @@ export class SkyhookCut {
     this.t = 0; this.slamT = -1; this.after = null; this.cut = 0;
     this.e = e; this.rival = rival;
     this.victim = o.victim || null;
-    this.subject = o.subject || null;
+    this.subject = o.subject || o.focus || null;
     this.cards = o.cards || null;
     this.live = o.live || null;
     this.sound = o.sound || ['skyFanfare', 'skySlam'];
@@ -171,8 +172,7 @@ export class SkyhookCut {
   // called after the gameplay camera is placed: overrides it, blending back to it at the end
   camera(cam) {
     if (!this.active) return;
-    const me = G.player, P = this.subject || this.victim || me, H = P.height; // (P: the Quadbrute)
-    const S = this.S, St = S.stop + S.after;
+    const me = G.player, P = this.subject || this.victim || me, H = P.height; // (P: the Quadbrute)    const S = this.S, St = S.stop + S.after;
     _a.copy(cam.position); _q.copy(cam.quaternion);
     const gameFov = cam.fov;
     const u = this.slamT >= 0 ? this.t - this.slamT : -1;

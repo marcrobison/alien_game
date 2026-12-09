@@ -5,6 +5,11 @@ import { BUILDERS } from './models.js';
 import { Ribbon } from './effects.js';
 import { V3, clamp, lerp, rand, damp, approach, turnToward, wrapAngle, dirFromYaw, yawFromDir, pointSegDist } from './util.js';
 import { POND } from './world.js';
+import { CYC, cycSlot, cycHoldAt, Funnel } from './cyclone.js';
+
+// Velocirazor's Wall Flip: range of the skill shot (m), the climb (m up the wall) it takes before
+// it's allowed, the damage of the dive, how long (s) the dive takes at most
+const FLIP = { range: 24, climb: 3, dmg: 75, hit: 2.4 };
 
 export const FORMS = {
   boy:   { name: 'Kid',         color: '#e0712a', maxHp: 100, speed: 6.5, sprint: 10, accel: 40, decel: 40, turn: 14, jump: 9, radius: 0.4, height: 1.5, cam: [5.2, 1.5], light: [0x000000, 0] },
@@ -18,12 +23,12 @@ const ABILITIES = {
   boy: [{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }],
   cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE (hold)', name: 'Charged Leap', id: 'leap' }, { key: 'WASD (on a wall)', name: 'Climb', id: 'climb' }, { key: 'LEAP INTO', name: 'Skyhook', id: 'skyhook' }, { key: 'SHIFT (air)', name: 'Plunge', id: 'plunge' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
-  velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Vortex', id: 'vortex' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
+  velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Cyclone Lift', id: 'cyclone' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'LMB (on a wall)', name: 'Wall Flip', id: 'flip' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   shard: [{ key: 'LMB', name: 'Shard Volley', id: 'shard' }, { key: 'RMB', name: 'Crystal Wall', id: 'wall' }, { key: 'E', name: 'Crystal Cage', id: 'cage' }, { key: 'F', name: 'Crystal Hammer', id: 'hammer' }, { key: 'SHIFT (hold)', name: 'Prism Stance', id: 'prism' }, { key: 'C (hold)', name: 'Spire Launch', id: 'spire' }, { key: 'V / WHEEL', name: 'Gun / Sword Mode', id: 'mode' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
 };
 // Shardjaw in sword mode: LMB swings the gem sword instead of firing shards
 const SWORD_ABILITIES = ABILITIES.shard.map((a) => a.id === 'shard' ? { key: 'LMB', name: 'Gem Sword Combo', id: 'sword' } : a);
-const CDMAX = { sword: 0.4, skyhook: 4, fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2, spire: 9 };
+const CDMAX = { sword: 0.4, skyhook: 4, fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, cyclone: 9, flip: 7, shard: 0.42, wall: 4, cage: 6, hammer: 2.2, spire: 9 };
 
 const GRAV = 30;
 // Basic-attack chains: attack again within CHAIN_GAP seconds of the last one to advance the
@@ -107,6 +112,17 @@ export function carryPose(pos, H, pitch, yaw, h, out, roll = 0) {
   return out;
 }
 const CARRY = carrySlot();
+// Cyclone Lift: a rival held in the funnel (h: cycHoldAt's) as a carry slot (carrySlot()), for
+// Remote.carried. H: his height; yaw: his facing when caught.
+function cycCarry(h, H, yaw, out) { // (h: cycHoldAt's)
+  _sq.setFromEuler(_se.set(h.pitch, yaw + h.spin, h.roll, 'YXZ'));
+  const hc = H * 0.5;
+  out.q.copy(_sq);
+  out.p.copy(h.p);
+  out.root.set(h.p.x, h.p.y + hc, h.p.z).sub(_sv.set(0, hc, 0).applyQuaternion(_sq));
+  out.c.set(h.p.x, h.p.y + H * 0.55, h.p.z);
+  return out;
+}
 // The Skyhook's flair on the way down: turns of [pitch (flip), yaw (spin), roll (cartwheel)].
 // Carrying momentum he flips with it (a front flip, or one with a full twist); dropping straight
 // down, an airplane spin or a barrel roll. G.skyMove forces one (testing).
@@ -118,6 +134,11 @@ export function layPose(m, pos, yaw, a) {
   m.root.position.set(pos.x, pos.y + a * 0.3, pos.z);
 }
 const DAZE = 1.3; // (seconds flat on his back after a Skyhook slam)
+// Cyclone Lift, on whichever machine owns the robot: the ones held in a funnel (robot → { c, by
+// (the guest who lifts it, null: this player), k, off, from, yaw, last }) and the ones flung and
+// not down yet (robot → { peak, t, by }). See Player.cycTick.
+const LIFTS = new Map(), FALLS = new Map();
+const HOLD = cycSlot();
 
 // Shardjaw's Spire Launch: a spike out of the street under a target (a robot on the ground or a
 // rival) throws it up at vy (about 12 m up); at the top a ring of shards fires in on it; then the
@@ -324,6 +345,7 @@ export class Player {
     if (this.spireAim) G.hud?.setHook(null);
     this.spire = null; this.spireAim = false;
     this.sword = false; this.swordHit = null; this.st.sword = 0;
+    this.cyclone = null; this.st.cyK = 0; this.wallFlip = null; this.flipCut = null;
     if (this.arc) this.hideLeap();
     this.st.atk = null; this.st.holding = null; this.st.soak = 0; this.st.cracks = 0; this.st.crestBroken = 0; this.st.prism = false;
     this.st.cling = 0; this.st.plunge = 0;
@@ -556,12 +578,14 @@ export class Player {
     if (this.dazed > 0) this.dazed -= dt;       // (...and slammed into the street: seeing stars)
     if (this.thrown) this.thrown.peak = Math.max(this.thrown.peak, this.pos.y); // (thrown: how far he'll fall)
     this.lastHurt += dt;
+    this.cycTick(dt);
+    this.updateWallFlip(dt);
     if (st.atk) { this.atkTime += dt; st.atkT = this.atkTime / this.atkDur; if (st.atkT >= 1) { st.atk = null; st.atkT = 0; } }
 
     this.updateAim();
     const watchBusy = G.watch.state === 'selecting' || G.watch.state === 'slamming';
     // (the Skyhook's cutscene, or in one's fists or just slammed by one: hands off)
-    const helpless = !!this.carried || this.dazed > 0;
+    const helpless = !!this.carried || !!this.cycHold || this.dazed > 0;
     const canAct = !watchBusy && !G.over && !G.skycut?.active && !helpless;
 
     // ---- input direction relative to camera
@@ -592,6 +616,7 @@ export class Player {
 
     // ---- horizontal movement
     if (this.dash) this.updateDash(dt);
+    else if (this.cyclone) this.updateCyclone(dt);
     else if (this.vortex) this.updateVortex(dt);
     else if (this.spinout > 0) {
       this.spinout -= dt;
@@ -624,7 +649,7 @@ export class Player {
         else this.speed = approach(this.speed, 0, F.decel * dt * (this.onGround ? 1 : 0.3));
       }
     }
-    if (!this.dash && !this.vortex) {
+    if (!this.dash && !this.vortex && !this.cyclone && !this.wallFlip?.go) {
       const md = dirFromYaw(this.moveYaw, _v);
       this.vel.x = md.x * this.speed; this.vel.z = md.z * this.speed;
     }
@@ -659,13 +684,18 @@ export class Player {
     // ---- vertical & collisions (on a wall, updateCling has already put him where he hangs; in a
     // Quadbrute's fists, updateCarried puts him there)
     if (this.carried) this.updateCarried(dt);
+    else if (this.cycHold) this.updateCycHold(dt);
+    else if (this.wallFlip?.go) { /* (updateWallFlip puts him where he is) */ }
     else if (!this.cling) {
       let grav = GRAV;
       if (this.wallRun) {
         grav = 0;
-        this.vel.y = clamp(this.speed, 15, 45); // up the wall as fast as he was running at it
-        // ends when he lets go of W, slows down, or there's no wall left under his feet
-        if (!Input.down('KeyW') || this.speed < 14 || rectGap(this.wallRun.b, this.pos) > this.radius + 0.4) { this.wallRun = null; this.vel.y = 2; }
+        if (this.wallFlip?.aim) this.vel.y = 0; // (hangs there while he lines up a Wall Flip)
+        else {
+          this.vel.y = clamp(this.speed, 15, 45); // up the wall as fast as he was running at it
+          // ends when he lets go of W, slows down, or there's no wall left under his feet
+          if (!Input.down('KeyW') || this.speed < 14 || rectGap(this.wallRun.b, this.pos) > this.radius + 0.4) { this.wallRun = null; this.vel.y = 2; }
+        }
         if (this.wallRun && Math.random() < 0.6) G.fx.emit('add', this.pos, { count: 2, color: 0x3a8cff, spread: 1, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
       }
       if (this.form === 'cinder' && !this.onGround) grav = 16;
@@ -687,7 +717,7 @@ export class Player {
 
     // ---- facing
     const attacking = st.atk || this.raying || this.prism || Input.mouse[0] && canAct && this.form !== 'quad';
-    if (this.vortex || this.dash) { /* set in their updaters */ }
+    if (this.vortex || this.dash || this.cyclone || this.wallFlip?.go) { /* set in their updaters */ }
     else if (attacking && this.form !== 'boy') this.faceAim(this.form === 'quad' ? 4 : 30, dt);
     else if (this.speed > 0.5 && this.spinout <= 0) this.facing = turnToward(this.facing, this.moveYaw, (this.form === 'quad' ? 3 : 14) * dt);
 
@@ -708,7 +738,7 @@ export class Player {
     st.slam = wst === 'slamming' ? Math.min(1, G.watch.slamT / 0.12) : 0;
 
     // ---- animate model
-    st.speed = this.vortex ? 30 : Math.hypot(this.vel.x, this.vel.z) * (this.spinout > 0 ? 0 : 1);
+    st.speed = this.vortex || this.cyclone ? 30 : Math.hypot(this.vel.x, this.vel.z) * (this.spinout > 0 ? 0 : 1);
     st.air = !this.onGround && !this.wallRun && !this.cling;
     st.cling = this.cling ? 1 : 0; st.plunge = this.plunge ? 1 : 0;
     st.flying = this.flying;
@@ -722,6 +752,8 @@ export class Player {
     m.root.rotation.y = this.facing;
     if (this.skyhook) { this.skyhook.tg += dt; this.skyhookPose(m); }
     else if (this.carried) { m.root.position.copy(CARRY.root); m.root.quaternion.copy(CARRY.q); }
+    else if (this.wallFlip?.go) { st.hkY = 0; st.hkR = 0; skyPose(m, this.pos, this.height, st.hkP, this.facing, 0); }
+    else if (this.cyclone || this.cycHold || (this.cycSpin && !this.onGround)) this.cyclonePose(m, dt);
     else if (this.dazed > 0) {
       // knocked flat almost at once, then picking himself up over the last moment
       st.lay = Math.min(ss01(0, 0.08, DAZE - this.dazed), ss01(0, 0.4, this.dazed));
@@ -752,7 +784,7 @@ export class Player {
     const cdf = {}, act = {};
     for (const k in CDMAX) cdf[k] = this.cd[k] > 0 ? this.cd[k] / CDMAX[k] : 0;
     act.ray = this.raying; act.fly = this.flying; act.vortex = !!this.vortex; act.prism = this.prism; act.grab = !!this.held; act.sprint = this.form === 'boy' && Input.down('ShiftLeft');
-    act.leap = !!this.cling; act.plunge = this.plunge; act.mode = this.form === 'shard' && this.sword;
+    act.leap = !!this.cling; act.plunge = this.plunge; act.mode = this.form === 'shard' && this.sword; act.cyclone = !!this.cyclone;
     G.hud.updateAbilities(cdf, act);
     G.hud.setStatus(this.statusText());
   }
@@ -814,8 +846,8 @@ export class Player {
     const into = -(md.x * hit.nx + md.z * hit.nz);
     // a building's face (not its corner, and not a dumpster)
     const wall = hit.kind === 'building' && !hit.ref.small && (Math.abs(hit.nx) > 0.9 || Math.abs(hit.nz) > 0.9);
-    if (this.form === 'velo' && wall && !this.thrown && this.speed > 22 && into > 0.55 && hit.ref.h > 3 && this.pos.y < hit.ref.h - 1 && !this.wallRun && Input.down('KeyW')) {
-      this.wallRun = { b: hit.ref, nx: Math.round(hit.nx), nz: Math.round(hit.nz) };
+    if (this.form === 'velo' && wall && !this.thrown && !this.cyclone && this.speed > 22 && into > 0.55 && hit.ref.h > 3 && this.pos.y < hit.ref.h - 1 && !this.wallRun && Input.down('KeyW')) {
+      this.wallRun = { b: hit.ref, nx: Math.round(hit.nx), nz: Math.round(hit.nz), y0: this.pos.y };
       this.moveYaw = Math.atan2(-this.wallRun.nx, -this.wallRun.nz);
       G.audio.play('whoosh');
       G.hud.toast(this._toldKick ? 'Wall-run!' : 'Wall-run! SPACE kicks off the wall.', this._toldKick ? 0.8 : 1.6);
@@ -834,7 +866,8 @@ export class Player {
       return;
     }
     if (into > 0.3) {
-      if (this.form === 'velo' && this.speed > 15) {
+      if (this.cyclone) { /* (running rings round a funnel by a wall: updateCyclone keeps him on them) */ }
+      else if (this.form === 'velo' && this.speed > 15) {
         this.speed *= 0.35;
         G.fx.shake(0.2);
         G.fx.dust(this.pos, 5, 0.8);
@@ -1729,6 +1762,288 @@ export class Player {
     } else if (n) G.fx.shake(0.15);
   }
 
+  // ------------------------------------------------------------------ Velocirazor's Cyclone Lift
+  // Hold RMB: he runs rings round a spot ahead of him, faster and faster (the bar under the
+  // crosshair fills), a tornado building as he goes. Fully charged (CYC.charge s) it catches every
+  // robot and rival within CYC.radius of its foot, lifts them up it and flings them sky-high (long
+  // enough in the air for a Quadbrute to Skyhook them), to come down hard. Let go early and it just
+  // blows out. Who holds what:
+  //   * a robot: whichever machine owns it (this one, or the co-op host: Multiplayer.op 'cyclone'
+  //     and 'cyfling') holds it in the funnel and watches it fall (cycTick), as far up as the lift
+  //     has got (st.cyK of whoever does it); it's e.launched while in the air;
+  //   * a rival (versus): his own machine holds him in the funnel the same way (cycloned, from
+  //     G.mp.cyclone), and the fling is his Player.throwUp (G.mp.throwRival). On this screen he's
+  //     pinned in the funnel (Remote.carried) till then.
+  // The funnel is drawn on every screen from st: cyX/cyY/cyZ its foot, cyF built up, cyU blown away.
+  liftable(e) {
+    if (e.dead || e.grabbed || e.flying || e.lifted > 0 || LIFTS.has(e)) return false;
+    const gy = G.world.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5);
+    if (e.rival != null) { const r = G.mp?.remotes.get(e.rival); return !!r && r.seen && !r.down && e.pos.y - gy < 3; }
+    return !e.boss && e.pos.y - gy < 1.5;
+  }
+  tryCyclone() {
+    if (!this.ready('cyclone') || this.cyclone || this.spinout > 0 || this.dash) return;
+    if (!this.onGround || this.wallRun) return;
+    const c = this.pos.clone().addScaledVector(this.facingDir(_v), 3.6);
+    this.cyclone = { c, R: 3.6, a: Math.atan2(this.pos.z - c.z, this.pos.x - c.x), t: 0, ch: 0, k: 0, lift: false, ts: [], fxT: 0, ringT: 0 };
+    this.funnel = { c: c.clone(), f: 0.1, u: 0 };
+    this.st.cyK = 0;
+    G.audio.play('cyclone');
+  }
+  // fully charged: it catches everyone round the funnel's foot
+  catchCyclone() {
+    const s = this.cyclone, c = s.c, E = G.enemies;
+    s.lift = true;
+    let n = 0;
+    for (const e of E.list) {
+      if (!this.liftable(e) || e.pos.distanceTo(c) > CYC.radius) continue;
+      const rival = e.rival != null, a = n++ * 2.4, o = { x: Math.cos(a) * 1.3 * (n > 1), z: Math.sin(a) * 1.3 * (n > 1) };
+      s.ts.push({ e, rival, o, held: e.pos.clone(), yaw: rival ? G.mp?.remotes.get(e.rival)?.facing ?? 0 : e.yaw });
+      if (rival) G.mp?.cyclone(e.rival, c);
+      else if (G.mp?.guest) G.mp.op('cyclone', e, c);
+      else this.liftRobot(e, c, null, o);
+      // (the catch never finishes a robot off: it has a fall to take)
+      E.damage(e, rival ? CYC.dmg : clamp(e.hp - 1, 0, CYC.dmg), { stun: 1 });
+    }
+    G.fx.ring(new V3(c.x, c.y + 0.2, c.z), 0x9ad0ff, 0.5, CYC.radius, 0.45, { intensity: 1.2 });
+    G.fx.shake(0.4);
+    G.hud.flash('#cfe6ff', 0.25, 0.2);
+    G.audio.play('cyclone');
+    if (!n) { this.cool('cyclone', 2.5); this.endCyclone(); this.speed = 14; }
+  }
+  updateCyclone(dt) {
+    const s = this.cyclone, c = s.c;
+    s.t += dt;
+    // (round and round, faster and faster, counter-clockwise)
+    if (!s.lift) {
+      s.ch = Math.min(1, s.t / CYC.charge);
+      if (!Input.mouse[2]) {
+        // let go before it's full: it just blows out
+        this.cool('cyclone', 1.2);
+        this.endCyclone();
+        return;
+      }
+      G.hud.setLeap(s.ch, null, false, 'CYCLONE');
+      if (s.ch >= 1) { this.catchCyclone(); if (!this.cyclone) return; }
+    } else s.k = Math.min(1, (s.t - CYC.charge) / CYC.lift);
+    s.a += lerp(9, 26, s.lift ? 1 : s.ch * s.ch) * dt;
+    this.pos.x = c.x + Math.cos(s.a) * s.R; this.pos.z = c.z + Math.sin(s.a) * s.R;
+    this.facing = this.moveYaw = Math.atan2(-Math.sin(s.a), Math.cos(s.a));
+    // (running on the wind: no falling off a kerb or a roof's edge mid-lap)
+    this.pos.y = Math.max(this.pos.y, c.y); this.vel.set(0, 0, 0);
+    this.speed = 40;
+    this.st.cyK = s.lift ? Math.max(0.001, s.k) : 0;
+    this.st.cyC = s.lift ? 0 : s.ch;
+    for (const t of s.ts) {
+      const r = t.rival ? G.mp?.remotes.get(t.e.rival) : null;
+      if (!r) continue;
+      cycHoldAt(c, t.held, s.k, HOLD, t.o);
+      r.carry = cycCarry(HOLD, r.height, t.yaw, r.carry || carrySlot());
+      r.carried = true;
+      r.pos.copy(r.carry.p);
+    }
+    this.cycFx(dt, s);
+    if (s.lift && s.t >= CYC.charge + CYC.lift) this.cycFling();
+  }
+  // the funnel's dust, grit and wind (per game second, not per frame: in slow motion they'd pile up)
+  cycFx(dt, s) {
+    const c = s.c, k = s.lift ? 1 : s.ch * 0.6, fx = G.fx;
+    for (s.fxT -= dt; s.fxT <= 0; s.fxT += 1 / 45) {
+      const a = rand(0, TAU), y = rand(0, 1.5 + 6 * k), rr = 1.3 + y * 0.15, tx = -Math.sin(a), tz = Math.cos(a);
+      fx.emit('norm', _v.set(c.x + Math.cos(a) * rr, c.y + y, c.z + Math.sin(a) * rr), { add: false, count: 1, color: 0x9a8f80, spread: 0.6, vel: { x: tx * 14, y: 5, z: tz * 14 }, life: [0.4, 0.8], size: [0.5, 1.1], grow: 1.8, alpha: 0.4, drag: 1 });
+      if (Math.random() < 0.5) fx.emit('add', _v.set(c.x + Math.cos(a) * rr, c.y + y + 0.5, c.z + Math.sin(a) * rr), { count: 1, color: 0x9ad0ff, spread: 0.3, vel: { x: tx * 18, y: 7, z: tz * 18 }, life: [0.2, 0.4], size: [0.2, 0.35], intensity: 2, drag: 1.2 });
+      if (Math.random() < 0.15) fx.emit('norm', _v.set(c.x, c.y + 0.3, c.z), { add: false, count: 1, color: 0x3a3630, spread: 3, vel: { x: tx * 10, y: 10, z: tz * 10 }, life: [0.6, 1.1], size: [0.1, 0.22], grow: 1, grav: -8, drag: 0.6 });
+    }
+    if ((s.ringT -= dt) <= 0) {
+      s.ringT = 0.09;
+      const y = rand(0.3, 1.5 + 5 * k), r0 = 1.3 + y * 0.13;
+      fx.ring(_v.set(c.x, c.y + y, c.z), 0x9ad0ff, r0, r0 + 1.2, 0.3, { intensity: 0.8 });
+    }
+    G.world.vortex(c, 12, dt);
+  }
+  // ...and at the top: flung sky-high
+  cycFling() {
+    const s = this.cyclone, c = s.c;
+    this.endCyclone();
+    this.cool('cyclone');
+    for (const { e, rival } of s.ts) {
+      if (rival) G.mp?.throwRival(e.rival, CYC.vy, { perM: CYC.perM, max: CYC.max, name: 'Cyclone Lift' });
+      else if (G.mp?.guest) G.mp.op('cyfling', e, CYC.vy);
+      else this.flingRobot(e, CYC.vy);
+    }
+    // he peels off the ring with all his speed (and skids to a stop)
+    this.speed = 30;
+    this.startAtk('strike', 0.25);
+    const foot = new V3(c.x, c.y + 0.25, c.z), top = new V3(c.x, c.y + CYC.height + 1, c.z);
+    G.fx.ring(foot, 0xcfe6ff, 1, 15, 0.6, { intensity: 1.3 });
+    G.fx.ring(foot, 0xffffff, 0.5, 8, 0.4, { intensity: 0.9 });
+    G.fx.ring(top, 0x9ad0ff, 0.5, 4, 0.35, { intensity: 1.2 });
+    G.fx.emit('add', top, { count: 26, color: 0x9ad0ff, spread: 3, vel: { x: 0, y: 34, z: 0 }, life: [0.25, 0.6], size: [0.2, 0.5], intensity: 2, drag: 0.6 });
+    G.fx.dust(foot, 16, 2);
+    G.fx.light(top, 0x9ad0ff, 22, 18, 0.45);
+    G.world.blast(c, 16, 24);
+    G.fx.shake(1.1);
+    G.hud.flash('#e8f4ff', 0.3, 0.25);
+    G.audio.play('cycloneLaunch');
+  }
+  endCyclone() {
+    const s = this.cyclone;
+    this.cyclone = null; this.st.cyK = 0; this.st.cyC = 0;
+    G.hud.setLeap(null);
+    for (const t of s?.ts || []) if (t.rival) { const r = G.mp?.remotes.get(t.e.rival); if (r) r.carried = false; }
+    this.speed = 20;
+  }
+
+  // a robot this machine owns, caught in a funnel at c (by: the co-op guest doing it; null: this
+  // player; o: where round the middle it rides)
+  liftRobot(e, c, by = null, o = null) {
+    if (!e || e.dead || e.grabbed || !c?.isVector3) return;
+    FALLS.delete(e);
+    if (!o) { const a = (e.id || 0) * 2.4; o = { x: Math.cos(a) * 1.3, z: Math.sin(a) * 1.3 }; }
+    LIFTS.set(e, { c: c.clone(), by, k: 0, off: 0, from: e.pos.clone(), yaw: e.yaw, last: G.rtime || 0, o });
+  }
+  // ...flung up at vy: e.launched (a Skyhook can catch it) till it comes down and takes the fall
+  flingRobot(e, vy, by = null) {
+    const h = LIFTS.get(e);
+    LIFTS.delete(e);
+    if (!e || e.dead || e.grabbed) return;
+    e.lifted = 0; e.launched = true;
+    e.kv.set(rand(-1.5, 1.5), clamp(vy, 0, 60), rand(-1.5, 1.5));
+    e.stun = Math.max(e.stun, 3);
+    FALLS.set(e, { peak: e.pos.y, t: 0, by: h?.by ?? by });
+  }
+
+  // Every frame, in any form: the robots this machine holds in a funnel or watches fall, and the
+  // funnels to draw (his own, and other players').
+  cycTick(dt) {
+    const E = G.enemies, W = G.world, st = this.st;
+    for (const [e, h] of LIFTS) {
+      // how far up: his own lift's, or (co-op host) that of the guest doing it
+      let src = 0;
+      if (h.by == null) src = this.cyclone?.lift ? Math.max(0.001, this.cyclone.k) : 0;
+      else { const r = G.mp?.remotes.get(h.by); src = r && !r.down ? r.st.cyK || 0 : 0; }
+      h.off = src > 0 ? 0 : h.off + dt;
+      // let go (it just drops): gone, grabbed, the lift over with no fling, or this machine stopped
+      // running him a while (down, an ultimate)
+      if (e.dead || e.grabbed || h.off > 0.5 || (G.rtime || 0) - h.last > 0.5) { LIFTS.delete(e); continue; }
+      h.last = G.rtime || 0;
+      if (src > 0) h.k = h.by == null ? src : Math.max(h.k, damp(h.k, src, 12, dt));
+      cycHoldAt(h.c, h.from, h.k, HOLD, h.o);
+      e.pos.copy(HOLD.p); e.yaw = h.yaw + HOLD.spin;
+      e.lifted = 0.25; e.kv.set(0, 0, 0); e.stun = Math.max(e.stun, 0.6); e.caged = null;
+    }
+    for (const [e, f] of FALLS) {
+      if (e.dead) { FALLS.delete(e); continue; }
+      if (e.grabbed) { e.launched = false; FALLS.delete(e); continue; } // (Skyhooked: its slam instead)
+      f.t += dt; f.peak = Math.max(f.peak, e.pos.y);
+      const gy = W.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5);
+      if (!(e.kv.y === 0 && e.pos.y <= gy + 0.05) && f.t < 8) continue;
+      FALLS.delete(e); e.launched = false;
+      const h = f.peak - gy, dmg = clamp((h - 3) * CYC.robotPerM, 0, CYC.robotMax);
+      G.fx.decal('crater', e.pos.x, e.pos.z, 2.4, 25, undefined, 1, { y: gy });
+      G.fx.dust(_v.set(e.pos.x, gy + 0.2, e.pos.z), 12, 1.4);
+      G.fx.sparks(E.center(e, _v2), 0xffc060, 12, 8);
+      G.audio.play('land', 0.08); G.audio.play('punch', 0.08);
+      if (this.pos.distanceTo(e.pos) < 25) G.fx.shake(0.35);
+      // (a guest's robot: its fall counts toward his combo and ultimate, not the host's)
+      if (dmg >= 1) E.damage(e, dmg, { stun: 1.5, trip: 1.5, net: f.by != null });
+    }
+    // (Skyhooked out of the funnel, or landed: the tumble's over)
+    if (this.carried) this.cycHold = null;
+    if (this.cycSpin && (this.onGround || this.carried)) this.cycSpin = 0;
+    const fu = this.funnel;
+    if (fu) {
+      if (this.cyclone) fu.f = this.cyclone.lift ? 1 : 0.1 + 0.9 * this.cyclone.ch;
+      else fu.u = Math.min(1, fu.u + dt / CYC.fade);
+      if (fu.u >= 1) { this.funnel = null; st.cyF = 0; }
+      else {
+        st.cyX = fu.c.x; st.cyY = fu.c.y; st.cyZ = fu.c.z; st.cyF = fu.f; st.cyU = fu.u;
+        Funnel.show('me', fu.c.x, fu.c.y, fu.c.z, fu.f, fu.u, G.time);
+      }
+    }
+    // other players' funnels (smoothed: their state comes 20 times a second)
+    if (G.mp) for (const r of G.mp.remotes.values()) {
+      const s = r.st, sm = r.cySm || (r.cySm = { f: 0, u: 0 });
+      if (!(s.cyF > 0) || r.down) { sm.f = sm.u = 0; continue; }
+      sm.f = damp(sm.f, s.cyF, 10, dt);
+      sm.u = (s.cyU || 0) > sm.u ? damp(sm.u, s.cyU, 10, dt) : s.cyU || 0;
+      Funnel.show(r.id, s.cyX, s.cyY, s.cyZ, sm.f, sm.u, G.time);
+    }
+  }
+
+  // A rival Velocirazor's Cyclone Lift caught this player (by: his id; c: the funnel's foot,
+  // [x, y, z]). Like a Skyhook (yanked): helpless, held in the funnel by this machine
+  // (updateCycHold) as far up as the Velocirazor's lift has got (his st.cyK), till he's flung
+  // (Player.throwUp, from G.mp.throwRival). Watched as a cutscene of his own.
+  cycloned(by, c) {
+    const r = G.mp?.remotes.get(by);
+    if (this.down || G.ult?.active || !r || r.down || this.carried) return;
+    if (this.cling) this.letGo();
+    this.dropHeld(true);
+    if (this.vortex) this.endVortex();
+    this.wallRun = null; this.flying = false; this.dash = null; this.plunge = false; this.leaping = false;
+    if (this.leapAim) { this.leapAim = false; this.hideLeap(); }
+    this.skyhook = null; this.cyclone = null; this.st.cyK = 0; // (caught mid-move of his own: it's off)
+    this.raying = false; this.rayMesh.visible = false; this.prism = false;
+    this.stopLoops();
+    this.vel.set(0, 0, 0); this.speed = 0; this.knockV.set(0, 0, 0); this.onGround = false;
+    this.grounded = Math.max(this.grounded || 0, 2);
+    this.cycSpin = 0;
+    const foot = new V3(c[0], c[1], c[2]);
+    this.cycHold = { by, c: foot, from: this.pos.clone(), k: 0, off: 0, t: 0, last: G.rtime || 0, th: this.thrown, spin: 0, pitch: 0, roll: 0 };
+    this.cycHold.o = { x: 0, z: 0 };
+    G.hud.toast(`${r.name} whipped up a tornado round you!`, 1.5);
+    G.fx.shake(0.5);
+    G.audio.play('whoosh');
+    G.hud.flash('#cfe6ff', 0.4, 0.3);
+  }
+  updateCycHold(dt) {
+    const h = this.cycHold, r = G.mp?.remotes.get(h.by);
+    // flung (thrown since he was caught): off up into the sky, still tumbling
+    if (this.thrown && this.thrown !== h.th) {
+      this.cycHold = null;
+      this.cycSpin = 16;
+      G.fx.shake(0.9);
+      G.hud.flash('#e8f4ff', 0.35, 0.3);
+      return;
+    }
+    const src = r && !r.down ? r.st.cyK || 0 : 0;
+    h.off = src > 0 ? 0 : h.off + dt;
+    h.t += dt;
+    // the lift fell through with no fling (he was knocked out, left; or this machine stopped
+    // running a while): dropped from wherever he was
+    if (!r || r.down || h.off > 0.5 || h.t > 12 || (G.rtime || 0) - h.last > 0.5) {
+      this.cycHold = null;
+      this.vel.y = -2; this.onGround = false;
+      return;
+    }
+    h.last = G.rtime || 0;
+    if (src > 0) h.k = Math.max(h.k, damp(h.k, src, 12, dt));
+    cycHoldAt(h.c, h.from, h.k, HOLD, h.o);
+    this.pos.copy(HOLD.p);
+    h.spin = HOLD.spin; h.pitch = HOLD.pitch; h.roll = HOLD.roll;
+    this.vel.set(0, 0, 0); this.speed = 0; this.onGround = false;
+  }
+  // After the model's pose is set: him running rings round the funnel, leaning in; or the one it
+  // holds, spun round and tipped over (and still tumbling a while once flung). hkP/hkY/hkR are
+  // sent on, so everyone else sees it too.
+  cyclonePose(m, dt) {
+    const st = this.st;
+    if (this.cyclone) {
+      st.hkP = 0; st.hkY = 0;
+      st.hkR = lerp(0.2, 0.5, this.cyclone.lift ? 1 : this.cyclone.ch);
+    } else if (this.cycHold) {
+      const h = this.cycHold;
+      st.hkP = h.pitch; st.hkY = h.spin; st.hkR = h.roll;
+    } else {
+      st.hkY = (st.hkY || 0) + this.cycSpin * dt;
+      this.cycSpin *= Math.exp(-1.3 * dt);
+      if (this.cycSpin < 0.8) this.cycSpin = 0;
+      st.hkP = (st.hkP || 0) * Math.exp(-2 * dt); st.hkR = (st.hkR || 0) * Math.exp(-2 * dt);
+    }
+    skyPose(m, this.pos, this.height, st.hkP, this.facing + st.hkY, st.hkR);
+  }
+
   // Quadbrute, in the air: drive straight down
   startPlunge() {
     this.plunge = true; this.leaping = true;
@@ -1736,6 +2051,114 @@ export class Player {
     this.speed *= 0.4;
     G.audio.play('whoosh');
     G.fx.emit('add', this.center(), { count: 14, color: 0xffe0c0, spread: 3, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 1.5 });
+  }
+
+  // ------------------------------------------------------------------ Velocirazor's Wall Flip
+  // LMB while wall-running (after climbing FLIP.climb m): he hangs on the wall and a line shows
+  // where the crosshair points; hold it on an enemy (in front of the camera, within FLIP.range, in
+  // the clear) and let go: he pushes off in a backflip and dives head-first at where it was when
+  // he let go. No lock-on: whatever has moved off that spot by the time he gets there is a miss
+  // and he just drops to the street. A hit (the dive ends within FLIP.hit of the spot) is a heavy
+  // blow shot as a short cutscene (G.skycut, framed on the impact, no music). Everyone else sees
+  // it from his position and pose (st.hkP) as streamed; a rival takes the blow over the network
+  // like any hit (Enemies.damage -> Multiplayer.hitRival).
+  flipTarget() {
+    const t = this.aim.target;
+    if (!t || t.dead || t.grabbed || t.caged) return null;
+    const c = G.enemies.center(t, new V3()), o = this.center(new V3()), d = c.clone().sub(o), len = d.length();
+    if (len > FLIP.range || len < 2 || d.dot(this.aim.dir) < 0.9 * len) return null; // (in front of the camera, on the crosshair)
+    d.divideScalar(len);
+    if (G.world.raycast(o, d, len) < len - t.radius - 0.6) return null; // (something in the way)
+    return { e: t, c, len };
+  }
+  endFlip() {
+    this.wallFlip = null;
+    G.hud.setHook(null);
+  }
+  updateWallFlip(dt) {
+    // the cutscene's slam, a beat after the impact
+    if (this.flipCut) {
+      if (!G.skycut.active) this.flipCut = null;
+      else if (G.skycut.t > 0.55) { const c = this.flipCut; this.flipCut = null; G.skycut.slam(c.rival); }
+    }
+    const f = this.wallFlip;
+    if (!f) return;
+    if (this.form !== 'velo' || this.down || this.thrown || this.carried) { this.endFlip(); return; }
+    f.t += dt;
+    if (f.aim) {
+      // (let go of the wall, kicked off, ran out of time, a cutscene: it's off)
+      if (!this.wallRun || G.skycut.active || f.t > 4 || Input.hit('Space')) { this.cool('flip', 1); this.endFlip(); return; }
+      const T = this.flipTarget(), o = this.center(_v), end = _v2.copy(o).addScaledVector(this.aim.dir, FLIP.range);
+      const stop = G.world.raycast(o, this.aim.dir, FLIP.range);
+      if (stop < FLIP.range) end.copy(o).addScaledVector(this.aim.dir, stop);
+      G.fx.beam(o, T ? T.c : end, T ? 0xffd060 : 0x6ab0ff, 0.05, 0.06);
+      const sc = T ? G.enemies.center(T.e, _v3) : this.aim.target ? G.enemies.center(this.aim.target, _v3) : null;
+      G.hud.setHook(sc && this.screenOf(sc), T ? 'lock' : 'near');
+      this.facing = turnToward(this.facing, Math.atan2(this.aim.dir.x, this.aim.dir.z), 8 * dt);
+      if (Input.mouse[0]) return;
+      // let go: off the wall
+      const wr = this.wallRun, from = this.pos.clone();
+      f.aim = false; f.go = true; f.t = 0;
+      f.from = from; f.nx = wr.nx; f.nz = wr.nz; f.f0 = this.facing;
+      f.e = T?.e ?? null; f.rival = f.e?.rival != null;
+      if (T) {
+        f.c = T.c.clone();
+        const d = T.c.clone().sub(from).normalize();
+        f.to = T.c.clone().addScaledVector(d, -this.height * 0.5); // (the crown of his head on it)
+        f.alpha = clamp(Math.asin(-d.y), -0.3, 1.2);
+        f.dur = clamp(T.len / 45, 0.4, 0.65);
+        this.cool('flip');
+      } else {
+        // nothing on the crosshair: he springs off and drops (a whiff)
+        f.to = from.clone().add(new V3(wr.nx * 5, 0, wr.nz * 5));
+        f.to.y = Math.max(G.world.groundY(f.to.x, f.to.z, from.y), from.y - 6);
+        f.alpha = 0.5; f.dur = 0.45; f.c = null;
+        this.cool('flip', 3);
+        G.hud.toast('No target: the flip whiffs.', 1);
+      }
+      f.yaw = Math.atan2(f.to.x - from.x, f.to.z - from.z);
+      this.wallRun = null; this.onGround = false; this.vel.set(0, 0, 0); this.speed = 0;
+      G.hud.setHook(null);
+      G.audio.play('whoosh');
+      G.fx.ring(this.center(), 0x9ad0ff, 0.4, 3, 0.3, { intensity: 1.2 });
+      G.fx.emit('add', this.center(), { count: 14, color: 0x3a8cff, spread: 3, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
+      return;
+    }
+    // the flip and dive
+    const k = Math.min(1, f.t / f.dur), kk = Math.pow(k, 1.35), arc = Math.sin(Math.PI * k) * (1 - k);
+    this.pos.lerpVectors(f.from, f.to, kk);
+    this.pos.x += f.nx * 3.2 * arc; this.pos.z += f.nz * 3.2 * arc; this.pos.y += 2.6 * arc;
+    this.facing = f.f0 + wrapAngle(f.yaw - f.f0) * ss01(0, 0.4, k);
+    this.moveYaw = this.facing;
+    // a full backflip, ending nose-first along the dive (head the way he's going)
+    this.st.hkP = lerp(0, -1.5 * Math.PI + f.alpha, ss01(0, 0.6, k)) + 0;
+    this.vel.set(0, 0, 0); this.speed = 30;
+    this.trail.push(this.center(), UP, 1.5); this.trail.update();
+    this.trail2.push(this.model.emblemWorld(new V3()), UP, 2); this.trail2.update();
+    if (k < 1) return;
+    // arrived
+    this.endFlip();
+    this.vel.set(0, -4, 0); this.speed = 8; this.onGround = false;
+    const t = f.e;
+    if (f.c && t && !t.dead && G.enemies.center(t, _v).distanceTo(f.c) < FLIP.hit + t.radius) this.flipHit(t, f);
+    else if (f.c) { this.cool('flip', 4); G.hud.toast('Missed! He moved off the spot.', 1.2); }
+  }
+  flipHit(t, f) {
+    const c = G.enemies.center(t, new V3()), dir = dirFromYaw(f.yaw, new V3());
+    G.enemies.damage(t, FLIP.dmg, { stun: 2.5, trip: 2.5, knock: dir.clone().multiplyScalar(8).setY(5) });
+    G.fx.sparks(c, 0x9ad0ff, 24, 12);
+    G.fx.sparks(c, 0xffffff, 12, 8);
+    G.fx.ring(c, 0xcfe6ff, 0.5, 7, 0.4, { intensity: 1.5 });
+    G.fx.shake(1);
+    G.audio.play('punch'); G.audio.play('crack');
+    G.hud.flash('#ffffff', 0.3, 0.2);
+    const focus = { pos: c.clone().setY(Math.max(0, t.pos.y)), height: 2, radius: 1, facing: f.yaw, center(out) { return out.copy(c); } };
+    G.skycut.finish();
+    G.skycut.start(this, t, f.rival, {
+      focus, live: () => !!this.flipCut, sound: [],
+      cards: { catch: ['WALL FLIP!', 'Off the wall, headfirst'], slam: ['DIRECT HIT!', f.rival ? 'He never saw it coming' : 'Dead on target'] },
+    });
+    this.flipCut = { rival: f.rival };
   }
 
   // Velocirazor, mid wall-run: Space kicks off the wall, back the way he came
@@ -1838,7 +2261,7 @@ export class Player {
       this.trail2.push(this.model.emblemWorld(new V3()), UP, tint * 2.2);
       this.trail.update(); this.trail2.update();
       if (!this.wind) this.wind = G.audio.loop({ type: 'bandpass', f: 500, q: 0.7 });
-      this.wind.set(clamp(this.speed / 42, 0, 1) * 0.18 + (this.vortex ? 0.2 : 0), 300 + this.speed * 40);
+      this.wind.set(clamp(this.speed / 42, 0, 1) * 0.18 + (this.vortex || this.cyclone ? 0.2 : 0), 300 + this.speed * 40);
     } else {
       G.projTimeScale = 1;
     }
@@ -2143,11 +2566,23 @@ export class Player {
       }
       // ============================================================ VELOCIRAZOR
       case 'velo': {
-        if (Lp && this.ready('strike') && !this.vortex) {
+        // LMB on a wall he has run a way up: hold to aim a Wall Flip, release to go (updateWallFlip)
+        if (Lp && this.wallRun && !this.wallFlip && !this.cyclone) {
+          if (!this.ready('flip')) G.hud.toast('Wall Flip is recharging.', 0.8);
+          else if (this.pos.y - this.wallRun.y0 < FLIP.climb) G.hud.toast('Run further up the wall first.', 0.9);
+          else {
+            this.wallFlip = { aim: true, t: 0 };
+            G.hud.toast('Aim at an enemy (within 24 m) and release to flip.', 1.6);
+          }
+        }
+        if (Lp && this.ready('strike') && !this.vortex && !this.cyclone && !this.wallFlip && !this.wallRun && !this.cling) {
           this.cool('strike');
+          // ground only: anything up in the air (flung, flying, on a roof) is out of reach of the
+          // blitz (the cyclone and the wall flip are what get at those)
+          const low = (e) => !e.flying && !e.launched && !(e.lifted > 0) && !e.grabbed && Math.abs(e.pos.y - this.pos.y) < 2.2;
           let t = this.aim.target;
-          if (t && t.pos.distanceTo(this.pos) > 32) t = null;
-          if (!t) t = E.nearest(this.pos.clone().addScaledVector(this.aimFlat(), 5), 9);
+          if (t && (t.pos.distanceTo(this.pos) > 32 || !low(t))) t = null;
+          if (!t) t = E.nearest(this.pos.clone().addScaledVector(this.aimFlat(), 5), 9, low);
           const from = this.pos.clone();
           let to;
           if (t) {
@@ -2162,7 +2597,7 @@ export class Player {
           this.startAtk('strike', 0.25);
           G.audio.play('whoosh');
         }
-        if (Input.hit('KeyE') && this.ready('tie') && !this.vortex) {
+        if (Input.hit('KeyE') && this.ready('tie') && !this.vortex && !this.cyclone && !this.wallFlip) {
           let t = this.aim.target;
           if (!t || t.pos.distanceTo(this.pos) > 25 || t.boss) t = E.nearest(this.pos, 16, (e) => !e.boss && !e.flying && !e.tied);
           if (t) {
@@ -2175,12 +2610,8 @@ export class Player {
             G.audio.play('whoosh');
           } else G.hud.toast('No one close enough to tie up.', 0.9);
         }
-        if (R && this.onGround && !this.vortex && !this.dash && this.spinout <= 0) {
-          const c = this.pos.clone().addScaledVector(this.facingDir(_v), 3.6);
-          this.vortex = { c, a: Math.atan2(this.pos.z - c.z, this.pos.x - c.x), r: 3.6, t: 0 };
-          G.hud.toast('Running in circles — VORTEX!', 1.2);
-        }
-        if (!R && this.vortex) this.endVortex();
+        // RMB (hold): Cyclone Lift (updateCyclone)
+        if (Input.mousePressed[2] && R && !this.cyclone) this.tryCyclone();
         break;
       }
       // ============================================================ SHARDJAW
@@ -2329,7 +2760,7 @@ export class Player {
     for (let i = 0; i < 3; i++) G.fx.emit('add', _v.lerpVectors(d.from, d.to, k - i * 0.05).setY(this.pos.y + 0.8), { count: 1, color: 0x3a8cff, spread: 0.2, life: [0.2, 0.35], size: [0.4, 0.6], intensity: 2.2 });
     if (k >= 1) {
       const t = d.target;
-      if (t && !t.dead) {
+      if (t && !t.dead && !(d.kind === 'strike' && (t.launched || Math.abs(t.pos.y - this.pos.y) > 3.2))) { // (flung up out of reach meanwhile: a whiff)
         const c = G.enemies.center(t, new V3());
         if (d.kind === 'strike') {
           G.enemies.damage(t, 26, { stun: 1.3, trip: 1.3, knock: dirFromYaw(this.facing, new V3()).multiplyScalar(6).setY(3) });
