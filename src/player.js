@@ -17,11 +17,11 @@ export const FORMS = {
 const ABILITIES = {
   boy: [{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }],
   cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
-  quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE', name: 'Block Leap', id: 'leap' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
+  quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE (hold)', name: 'Charged Leap', id: 'leap' }, { key: 'LEAP INTO', name: 'Skyhook', id: 'skyhook' }, { key: 'SHIFT (air)', name: 'Plunge', id: 'plunge' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Vortex', id: 'vortex' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   shard: [{ key: 'LMB', name: 'Shard Volley', id: 'shard' }, { key: 'RMB', name: 'Crystal Wall', id: 'wall' }, { key: 'E', name: 'Crystal Cage', id: 'cage' }, { key: 'F', name: 'Crystal Hammer', id: 'hammer' }, { key: 'SHIFT (hold)', name: 'Prism Stance', id: 'prism' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
 };
-const CDMAX = { fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2 };
+const CDMAX = { skyhook: 4, fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2 };
 
 const GRAV = 30;
 // Basic-attack chains: attack again within CHAIN_GAP seconds of the last one to advance the
@@ -29,6 +29,108 @@ const GRAV = 30;
 const CHAIN_GAP = 0.9;
 const CHAIN = { boy: [3, 'UPPERCUT'], cinder: [4, 'METEOR'], quad: [4, 'QUAD SLAM'], velo: [3, 'RAZOR FLURRY'], shard: [3, 'SHARD STORM'], pound: [4, 'PILEDRIVER'], swing: [3, 'TIMBER!'] };
 const _v = new V3(), _v2 = new V3(), _v3 = new V3(), UP = new V3(0, 1, 0);
+const ss01 = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
+// distance from p to a building's footprint, on the ground plane (0 inside it)
+const rectGap = (b, p) => Math.hypot(Math.max(b.minX - p.x, 0, p.x - b.maxX), Math.max(b.minZ - p.z, 0, p.z - b.maxZ));
+// Quadbrute's charged leap: launch speed (m/s) from a tap up to a full charge, seconds to charge
+// fully, and how far off a wall's line a leap from it has to point (only away from the wall he's
+// hanging on). A full charge goes about 19 m straight up or 38 m along the street.
+// slam: the slowest a leap can come in at and still slam.
+const LEAP = { vMin: 14, vMax: 34, charge: 0.9, away: 0.3, slam: 6 };
+// his landing slam for an impact speed v (m/s): a leap off the street (~20) is the baseline; a
+// little hop hits half as hard, a long fall up to 3.2x harder and about 1.5x wider. Damage falls
+// off to half at the edge (Enemies.aoe).
+export function quadSlam(v, big = true) {
+  const k = clamp(v / 20, 0.5, 3.2), s = 0.75 + 0.25 * k;
+  return { k, s, r: (big ? 7 : 4) * s, dmg: (big ? 45 : 15) * k };
+}
+// the splash-zone marker: bright middle (full damage) fading toward a bright rim (half damage)
+function splashTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 128;
+  const x = c.getContext('2d'), g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+  g.addColorStop(0, 'rgba(255,255,255,0.6)');
+  g.addColorStop(0.86, 'rgba(255,255,255,0.14)');
+  g.addColorStop(0.92, 'rgba(255,255,255,0.85)');
+  g.addColorStop(1, 'rgba(255,255,255,0)');
+  x.fillStyle = g; x.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const ARC_N = 100; // points in the leap preview's arc (0.05 s apart)
+// where hauling himself over a roof's edge puts him: just past the edge, on the roof (p is moved)
+function mantleSpot(b, nx, nz, p) {
+  if (nx) {
+    p.x = (nx > 0 ? b.maxX : b.minX) - nx * Math.min(0.9, (b.maxX - b.minX) / 2);
+    p.z = clamp(p.z, b.minZ + 0.3, b.maxZ - 0.3);
+  } else {
+    p.z = (nz > 0 ? b.maxZ : b.minZ) - nz * Math.min(0.9, (b.maxZ - b.minZ) / 2);
+    p.x = clamp(p.x, b.minX + 0.3, b.maxX - 0.3);
+  }
+  p.y = b.h;
+  return p;
+}
+// how far below the roof his feet hang when his hands are on the edge (as a share of his height)
+const HANG = 0.8;
+// Skyhook: how far past his body (m) his arms catch something in the air
+const SKYHOOK_REACH = 1.6;
+const HOOK_COL = new THREE.Color(1.6, 1.15, 0.35); // (the leap preview, on course to catch something)
+
+// Skyhook poses, shared with mp.js (another player's Quadbrute, a rival in his fists).
+// A Quadbrute mid-flip or mid-spin: his model turned about his middle, not his feet (pitch: the
+// flip; yaw: his facing plus the spin).
+const _sq = new THREE.Quaternion(), _se = new THREE.Euler(), _sv = new V3();
+const Z90 = new THREE.Quaternion().setFromAxisAngle(new V3(0, 0, 1), Math.PI / 2);
+export function skyPose(m, pos, H, pitch, yaw, roll = 0) {
+  m.root.rotation.set(pitch, yaw, roll, 'YXZ');
+  const hc = H * 0.5;
+  m.root.position.set(pos.x, pos.y + hc, pos.z).sub(_sv.set(0, hc, 0).applyEuler(m.root.rotation));
+}
+// Where a rival he's carrying goes: laid across his shoulders above his head, turning through the
+// flip with him. pos/H/pitch/yaw: the Quadbrute's; h: the rival's height. Fills out (make one with
+// carrySlot()): c the rival's middle, p his feet spot (so his center() gives c), root and q his
+// model's position and rotation.
+export const carrySlot = () => ({ c: new V3(), p: new V3(), root: new V3(), q: new THREE.Quaternion() });
+export function carryPose(pos, H, pitch, yaw, h, out, roll = 0) {
+  _sq.setFromEuler(_se.set(pitch, yaw, roll, 'YXZ'));
+  const hc = H * 0.5;
+  out.c.set(0, H + 0.45 - hc, 0.15).applyQuaternion(_sq);
+  out.c.x += pos.x; out.c.y += pos.y + hc; out.c.z += pos.z;
+  out.q.copy(_sq).multiply(Z90); // (on his side, head out over one shoulder)
+  out.root.copy(out.c).sub(_sv.set(0, h * 0.5, 0).applyQuaternion(out.q));
+  out.p.copy(out.c); out.p.y -= h * 0.55;
+  return out;
+}
+const CARRY = carrySlot();
+// The Skyhook's flair on the way down: turns of [pitch (flip), yaw (spin), roll (cartwheel)].
+// Carrying momentum he flips with it (a front flip, or one with a full twist); dropping straight
+// down, an airplane spin or a barrel roll. G.skyMove forces one (testing).
+const TAU = Math.PI * 2;
+export const SKY_MOVES = { flip: [1, 0, 0], corkscrew: [1, 1, 0], spin: [0, 2, 0], barrel: [0, 0, 1] };
+// Slammed flat on his back in the crater (a: 0 standing .. 1 flat), turned about his feet.
+export function layPose(m, pos, yaw, a) {
+  m.root.rotation.set(-a * Math.PI / 2, yaw, 0, 'YXZ');
+  m.root.position.set(pos.x, pos.y + a * 0.3, pos.z);
+}
+const DAZE = 1.3; // (seconds flat on his back after a Skyhook slam)
+
+// A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
+// through the upper-left one, so wherever the animation puts his hands (resting over the
+// shoulder, winding up, slamming down) the tree goes with them. Used for other players'
+// Quadbrutes in multiplayer too, hence a plain function of his model and position.
+export function gripTree(m, pos, t) {
+  const g = t.group;
+  m.root.updateMatrixWorld(true);
+  const hi = m.fistWorld(0, _v), lo = m.fistWorld(2, _v2);
+  // the trunk rests against the fists on the side away from his body, rather than running
+  // through their middles (it's thicker than his fist and would swallow it)
+  const out = _v3.subVectors(lo, pos).setY(0);
+  const axis = hi.sub(lo).normalize();
+  out.addScaledVector(axis, -out.dot(axis)).normalize();
+  g.quaternion.setFromUnitVectors(UP, axis);
+  g.position.copy(lo).addScaledVector(axis, -0.5).addScaledVector(out, 0.2); // a stub of trunk below the lower fist
+}
 
 // ======================================================================== crystal structures
 export class Crystals {
@@ -136,6 +238,8 @@ export class Player {
     }
     this.pos = new V3(0, 0, 22);
     this.vel = new V3();
+    this.knockV = new V3(); // multiplayer: shoves from other players' blows (versus)
+    this.down = false;      // multiplayer: knocked out, waiting to respawn
     this.form = 'boy';
     this.moveYaw = Math.PI; this.facing = Math.PI; this.speed = 0;
     this.hp = 100; this.maxHp = 100; this.boyHp = 100;
@@ -152,6 +256,17 @@ export class Player {
       new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 1.4, 0.3), transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false }));
     this.rayMesh.visible = false;
     scene.add(this.rayMesh);
+    // Quadbrute's leap preview: the arc he'll fly and a ring where he'll come down (only he sees it)
+    this.arc = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(ARC_N * 3), 3)),
+      new THREE.LineDashedMaterial({ color: new THREE.Color(1.6, 0.9, 0.5), dashSize: 0.7, gapSize: 0.45, transparent: true, opacity: 0.9, depthTest: false }));
+    this.arc.frustumCulled = false; this.arc.renderOrder = 9; this.arc.visible = false;
+    this.arcRing = new THREE.Mesh(new THREE.RingGeometry(0.75, 1, 40),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(1.8, 0.9, 0.4), transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthTest: false, depthWrite: false }));
+    this.arcRing.renderOrder = 9; this.arcRing.visible = false;
+    this.splash = new THREE.Mesh(new THREE.CircleGeometry(1, 48),
+      new THREE.MeshBasicMaterial({ map: splashTexture(), color: new THREE.Color(1.6, 0.55, 0.25), transparent: true, depthWrite: false, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -4 }));
+    this.splash.renderOrder = 8; this.splash.visible = false;
+    scene.add(this.arc, this.arcRing, this.splash);
     this.resetFormState();
     this.aim = { point: new V3(), dir: new V3(0, 0, -1), target: null, origin: new V3() };
   }
@@ -170,7 +285,11 @@ export class Player {
     this.vortex = null; this.dash = null; this.charging = 0; this.raying = false; this.clapT = -1; this.hammerT = -1;
     this.chainI = 0; this.chainT = -9; this.smashT = -1; this.swingT = -1; this.swingFin = false; this.rayHitT = 0; this.vortexHitT = 0;
     this.flying = false; this.combo = 0; this.throwHand = 0; this.heatTick = 0; this.meltDecal = null; this.stepTick = 0; this.skidT = 0;
+    this.cling = null; this.clingCd = 0; this.plunge = false; this.leapAim = false; this.leapCharge = 0;
+    this.skyhook = null; this.leapExact = false;
+    if (this.arc) this.hideLeap();
     this.st.atk = null; this.st.holding = null; this.st.soak = 0; this.st.cracks = 0; this.st.crestBroken = 0; this.st.prism = false;
+    this.st.cling = 0; this.st.plunge = 0;
     this.rayMesh && (this.rayMesh.visible = false);
     this.stopLoops();
   }
@@ -182,7 +301,9 @@ export class Player {
 
   // ------------------------------------------------------------------ transform / revert
   // cinematic: the transformation cutscene shows the form's name itself, so skip the banner
-  transform(key, { cinematic = false } = {}) {
+  transform(key, o) { return G.mp ? G.mp.as(null, () => this.doTransform(key, o)) : this.doTransform(key, o); }
+  revert(reason) { return G.mp ? G.mp.as(null, () => this.doRevert(reason)) : this.doRevert(reason); }
+  doTransform(key, { cinematic = false } = {}) {
     const old = this.models[this.form];
     if (this.form === 'boy') this.boyHp = this.hp;
     old.root.visible = false;
@@ -226,7 +347,7 @@ export class Player {
     }
   }
 
-  revert(reason) {
+  doRevert(reason) {
     if (this.form === 'boy') return;
     this.dropHeld(true);
     if (this.vortex) this.endVortex();
@@ -256,8 +377,9 @@ export class Player {
 
   // ------------------------------------------------------------------ damage
   hurt(dmg, type, o = {}) {
-    if (G.over || this.invuln > 0 || G.ult?.active) return 'immune';
-    dmg *= G.diff?.dmg ?? 1;
+    // (his own Skyhook's cutscene is a moment of untouchable glory; being on the wrong end of one isn't)
+    if (G.over || this.down || this.invuln > 0 || G.ult?.active || (G.skycut?.active && !G.skycut.victim)) return 'immune';
+    if (!o.pvp) dmg *= G.diff?.dmg ?? 1; // difficulty scales the robots, not other players
     const f = this.form;
     let mult = 1;
     if (f === 'boy') mult = 0.75;
@@ -309,7 +431,16 @@ export class Player {
     return 'hit';
   }
 
+  // versus: another player's blow shoves him (robots' knockback is built into their attacks)
+  push(v) {
+    // a Quadbrute hanging on a wall only comes off it for a real shove
+    if (this.cling) { if (Math.hypot(v.x, v.z) < 10) return; this.letGo(); }
+    this.knockV.x += v.x; this.knockV.z += v.z;
+    if (v.y > 0) { this.vel.y = Math.max(this.vel.y, v.y); this.onGround = false; }
+  }
+
   die() {
+    if (G.mp) { G.mp.onLocalDown(); return; } // multiplayer: down for a few seconds, not game over
     this.hp = 0;
     G.over = true;
     G.fx.burst(this.center(), 0xff3030, 0.3, 3, 0.8);
@@ -362,7 +493,7 @@ export class Player {
   dropHeld(silent) {
     const h = this.held;
     if (!h) return;
-    if (h.kind === 'enemy') { h.ref.grabbed = false; h.ref.stun = Math.max(h.ref.stun, 0.5); }
+    if (h.kind === 'enemy') G.enemies.release(h.ref, 0.5);
     else if (h.kind === 'car') {
       const car = h.ref;
       car.state = 'parked';
@@ -383,18 +514,24 @@ export class Player {
     st.t += dt;
     for (const k in this.cd) this.cd[k] -= dt;
     if (this.invuln > 0) this.invuln -= dt;
+    if (this.clingCd > 0) this.clingCd -= dt;
+    if (this.grounded > 0) this.grounded -= dt; // (dragged out of the sky by a Quadbrute: no flying)
+    if (this.dazed > 0) this.dazed -= dt;       // (...and slammed into the street: seeing stars)
+    if (this.thrown) this.thrown.peak = Math.max(this.thrown.peak, this.pos.y); // (thrown: how far he'll fall)
     this.lastHurt += dt;
     if (st.atk) { this.atkTime += dt; st.atkT = this.atkTime / this.atkDur; if (st.atkT >= 1) { st.atk = null; st.atkT = 0; } }
 
     this.updateAim();
     const watchBusy = G.watch.state === 'selecting' || G.watch.state === 'slamming';
-    const canAct = !watchBusy && !G.over;
+    // (the Skyhook's cutscene, or in one's fists or just slammed by one: hands off)
+    const helpless = !!this.carried || this.dazed > 0;
+    const canAct = !watchBusy && !G.over && !G.skycut?.active && !helpless;
 
     // ---- input direction relative to camera
     const fwd = dirFromYaw(G.camYaw, _v2);
     const right = _v3.set(-fwd.z, 0, fwd.x);
     const wish = new V3();
-    if (!G.over) {
+    if (!G.over && !G.skycut?.active && !helpless) {
       if (Input.down('KeyW')) wish.add(fwd);
       if (Input.down('KeyS')) wish.sub(fwd);
       if (Input.down('KeyD')) wish.add(right);
@@ -424,6 +561,12 @@ export class Player {
       this.speed = approach(this.speed, 0, 14 * dt);
       m.body.rotation.y += dt * 18; m.body.rotation.z = Math.sin(st.t * 20) * 0.6;
       if (this.spinout <= 0) { m.body.rotation.set(0, 0, 0); this.hurt(12, 'melee'); G.fx.dust(this.pos, 10, 1.2); }
+    } else if (this.cling) {
+      this.speed = 0; // hands dug into a wall: updateCling moves him
+    } else if (this.wallRun) {
+      // straight up the wall: steering stays locked onto it (so he can't drift off past a corner)
+      this.moveYaw = Math.atan2(-this.wallRun.nx, -this.wallRun.nz);
+      this.speed = approach(this.speed, maxSpd, 13 * dt);
     } else if (!(this.leaping && !this.onGround)) {
       const airK = this.onGround || this.form === 'cinder' ? 1 : 0.45;
       if (wishLen > 0) {
@@ -455,51 +598,50 @@ export class Player {
     if (canAct) this.abilities(dt);
     else { this.raying = false; this.rayMesh.visible = false; this.prism = false; }
 
-    // ---- jump / flight (boy's jump is handled here too)
-    if (canAct && this.form !== 'cinder' && Input.hit('Space') && this.onGround && !this.vortex && this.spinout <= 0) {
-      if (this.form === 'quad') {
-        this.vel.y = 20; this.leaping = true;
-        const d = wishLen > 0 ? yawFromDir(wish) : G.camYaw;
-        this.moveYaw = d; this.facing = d;
-        this.speed = Math.max(this.speed, 22);
-        const md = dirFromYaw(this.moveYaw, _v); this.vel.x = md.x * this.speed; this.vel.z = md.z * this.speed;
-        G.fx.dust(new V3(this.pos.x, 0.2, this.pos.z), 14, 2);
-        G.fx.decal('crater', this.pos.x, this.pos.z, 2.5, 20, undefined, 1, { y: this.pos.y });
-        G.audio.play('whoosh');
-        G.fx.shake(0.3);
-      } else this.vel.y = F.jump;
+    // ---- jump / flight / walls (boy's jump is handled here too)
+    const wasCling = !!this.cling;
+    if (this.cling) this.updateCling(dt, canAct);
+    else if (canAct && this.wallRun && Input.hit('Space')) this.wallKick();
+    else if (canAct && this.form !== 'cinder' && this.form !== 'quad' && Input.hit('Space') && this.onGround && !this.vortex && this.spinout <= 0) {
+      this.vel.y = F.jump;
       this.onGround = false;
     }
+    // Quadbrute: hold Space to aim a leap (from the ground, a roof or a wall), release to go
+    if (this.form === 'quad') this.updateLeapAim(dt, canAct);
+    // Quadbrute in the air: SHIFT drives him down into a plunge (the faster he lands, the harder it hits)
+    if (canAct && this.form === 'quad' && !wasCling && !this.cling && !this.onGround && !this.plunge && (Input.hit('ShiftLeft') || Input.hit('ShiftRight'))) this.startPlunge();
 
-    // ---- vertical
-    let grav = GRAV;
-    if (this.wallRun) {
-      grav = 0;
-      this.vel.y = clamp(this.speed * 0.8, 15, 32);
-      if (!Input.down('KeyW') || this.speed < 14) { this.wallRun = null; this.vel.y = 2; }
-      if (this.wallRun && Math.random() < 0.6) G.fx.emit('add', this.pos, { count: 2, color: 0x3a8cff, spread: 1, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
+    // ---- shoved by another player (versus)
+    if (this.cling) this.knockV.set(0, 0, 0);
+    if (this.knockV.lengthSq() > 0.01) {
+      this.pos.x += this.knockV.x * dt; this.pos.z += this.knockV.z * dt;
+      this.knockV.multiplyScalar(Math.exp(-5 * dt));
     }
-    if (this.form === 'cinder' && !this.onGround) grav = 16;
-    this.vel.y -= grav * dt;
-    this.pos.addScaledVector(this.vel, dt);
 
-    // ---- collisions
-    const prevY = this.pos.y;
-    const hit = W.resolveCircle(this.pos, this.radius, G.crystals.colliders());
-    if (hit && !this.dash) this.onWall(hit);
-    if (this.wallRun && this.pos.y >= this.wallRun.b.h) {
-      this.wallRun = null; this.vel.y = 6;
-      const md = dirFromYaw(this.moveYaw, _v); this.pos.addScaledVector(md, 1.2);
-      G.hud.toast('Up and over!', 1);
+    // ---- vertical & collisions (on a wall, updateCling has already put him where he hangs; in a
+    // Quadbrute's fists, updateCarried puts him there)
+    if (this.carried) this.updateCarried(dt);
+    else if (!this.cling) {
+      let grav = GRAV;
+      if (this.wallRun) {
+        grav = 0;
+        this.vel.y = clamp(this.speed, 15, 45); // up the wall as fast as he was running at it
+        // ends when he lets go of W, slows down, or there's no wall left under his feet
+        if (!Input.down('KeyW') || this.speed < 14 || rectGap(this.wallRun.b, this.pos) > this.radius + 0.4) { this.wallRun = null; this.vel.y = 2; }
+        if (this.wallRun && Math.random() < 0.6) G.fx.emit('add', this.pos, { count: 2, color: 0x3a8cff, spread: 1, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
+      }
+      if (this.form === 'cinder' && !this.onGround) grav = 16;
+      if (this.plunge) {
+        grav = GRAV * 2.2;
+        // (per game second, not per frame: in slow motion it would pile up into a glare)
+        if (Math.random() < 0.7 * dt * 60) G.fx.emit('add', this.center(), { count: 2, color: 0xffe0c0, spread: 1.2, vel: { x: 0, y: 8, z: 0 }, life: [0.15, 0.3], size: [0.3, 0.6], intensity: 1.2 });
+      }
+      this.vel.y -= grav * dt;
+      const prevY = this.pos.y;
+      this.pos.addScaledVector(this.vel, dt);
+      this.collide(prevY);
+      if (this.form === 'quad') this.trySkyhook();
     }
-    const gy = W.groundY(this.pos.x, this.pos.z, Math.max(prevY, this.pos.y));
-    if (this.pos.y <= gy) {
-      if (!this.onGround && this.vel.y < -12) this.onLand(-this.vel.y);
-      this.pos.y = gy;
-      this.vel.y = 0;
-      this.onGround = true;
-      this.leaping = false;
-    } else if (this.pos.y > gy + 0.05) this.onGround = false;
     if (this.pos.y > 80) { this.pos.y = 80; this.vel.y = Math.min(this.vel.y, 0); }
 
     // ---- environment
@@ -529,7 +671,8 @@ export class Player {
 
     // ---- animate model
     st.speed = this.vortex ? 30 : Math.hypot(this.vel.x, this.vel.z) * (this.spinout > 0 ? 0 : 1);
-    st.air = !this.onGround && !this.wallRun;
+    st.air = !this.onGround && !this.wallRun && !this.cling;
+    st.cling = this.cling ? 1 : 0; st.plunge = this.plunge ? 1 : 0;
     st.flying = this.flying;
     st.soak = this.soak; st.cracks = this.cracks; st.crestBroken = this.crestBroken; st.prism = this.prism;
     st.flare = this.flare ?? 0.2;
@@ -538,11 +681,21 @@ export class Player {
     m.root.position.copy(this.pos);
     if (onWaterSurface && !(this.form === 'velo' && this.speed > 18)) m.root.position.y -= this.form === 'quad' ? 0.25 : 0.4;
     m.root.rotation.y = this.facing;
+    if (this.skyhook) { this.skyhook.tg += dt; this.skyhookPose(m); }
+    else if (this.carried) { m.root.position.copy(CARRY.root); m.root.quaternion.copy(CARRY.q); }
+    else if (this.dazed > 0) {
+      // knocked flat almost at once, then picking himself up over the last moment
+      st.lay = Math.min(ss01(0, 0.08, DAZE - this.dazed), ss01(0, 0.4, this.dazed));
+      layPose(m, this.pos, this.facing, st.lay);
+    } else {
+      if (m.root.rotation.x || m.root.rotation.z) { m.root.rotation.x = 0; m.root.rotation.z = 0; }
+      if (st.hkP || st.hkY || st.hkR || st.lay) st.hkP = st.hkY = st.hkR = st.lay = 0;
+    }
     if (this.wallRun) { m.body.rotation.x = -1.2; m.body.position.z = -0.3; }
     else if (this.spinout <= 0) { m.body.rotation.x = this.form === 'velo' ? 0 : 0; m.body.position.z = 0; }
     const flick = this.invuln > 0 && this.invuln < 0.6 && Math.sin(st.t * 40) > 0.3;
     m.root.visible = !flick;
-    if (this.held?.kind === 'tree') this.gripTree(this.held.ref);
+    if (this.held?.kind === 'tree') gripTree(m, this.pos, this.held.ref);
 
     // ---- per-form light (glow onto surroundings)
     const [lc, li] = F.light;
@@ -559,6 +712,7 @@ export class Player {
     const cdf = {}, act = {};
     for (const k in CDMAX) cdf[k] = this.cd[k] > 0 ? this.cd[k] / CDMAX[k] : 0;
     act.ray = this.raying; act.fly = this.flying; act.vortex = !!this.vortex; act.prism = this.prism; act.grab = !!this.held; act.sprint = this.form === 'boy' && Input.down('ShiftLeft');
+    act.leap = !!this.cling; act.plunge = this.plunge;
     G.hud.updateAbilities(cdf, act);
     G.hud.setStatus(this.statusText());
   }
@@ -569,6 +723,9 @@ export class Player {
       case 'velo': return `SPEED ${Math.round(this.speed * 3.6)} km/h${this.spinout > 0 ? ' — <span style="color:#ff6a6a">SPINNING OUT</span>' : ''}${G.projTimeScale < 0.6 ? ' — bullets hang in the air' : ''}`;
       case 'shard': return this.cracks > 0.05 ? `<span style="color:#d8fff0">CRACKS ${Math.round(this.cracks * 100)}%</span>${this.prism ? ' — PRISM STANCE' : ''}` : (this.prism ? 'PRISM STANCE — lasers will be redirected' : '');
       case 'quad': {
+        if (this.leapAim) return this._leapInfo || '';
+        if (this.cling) return 'On the wall — look across, hold SPACE to charge and aim a leap, release to jump · SHIFT let go';
+        if (this.plunge) return 'PLUNGING — the farther he falls, the harder he hits';
         const h = this.held;
         if (!h) return '';
         if (h.kind === 'tree') return `Wielding a tree (${'|'.repeat(Math.max(h.ref.hp, 0))}) — LMB to swing, E to throw`;
@@ -579,17 +736,61 @@ export class Player {
   }
 
   // ------------------------------------------------------------------ walls & landing
+  // Puts him onto whatever he's standing on and out of whatever he ran into. Roofs come first,
+  // checked from where he was before this step: coming down onto a roof lands on it, instead of
+  // reading as a run into the building's wall (which used to shove him off the edge).
+  collide(prevY) {
+    const W = G.world, p = this.pos, from = Math.max(prevY, p.y), foot = this.radius * 0.6;
+    // (within the same 1.2 m step-up that groundY allows, or it would land him first at full tilt)
+    if (this.wallRun && p.y >= this.wallRun.b.h - 1.2) this.vault(this.wallRun.b, this.wallRun.nx, this.wallRun.nz);
+    let gy = W.groundY(p.x, p.z, from, foot);
+    if (p.y <= gy) this.land(gy);
+    const hit = W.resolveCircle(p, this.radius, G.crystals.colliders());
+    if (hit && !this.dash) this.onWall(hit);
+    if (this.cling) return;
+    gy = W.groundY(p.x, p.z, Math.max(from, p.y), foot); // (a push off a wall may have moved him)
+    if (p.y <= gy) this.land(gy);
+    else if (p.y > gy + 0.05) this.onGround = false;
+  }
+  land(gy) {
+    // (a leap of his slams with all the speed he comes in at, down or along: a flat pounce hits as
+    // hard as a fall; a little hop just hits softer)
+    if (!this.onGround) {
+      const imp = this.leaping ? Math.max(-this.vel.y, Math.hypot(this.vel.y, this.speed)) : -this.vel.y;
+      if (imp > 12 || this.leaping && imp > LEAP.slam) this.onLand(imp);
+    }
+    if (this.skyhook) this.skyhookLand();
+    if (this.thrown && !this.carried) this.thrownLand(gy);
+    this.pos.y = gy;
+    this.vel.y = 0;
+    this.onGround = true;
+    this.leaping = false; this.plunge = false;
+  }
+
   onWall(hit) {
     const md = dirFromYaw(this.moveYaw, _v);
     const into = -(md.x * hit.nx + md.z * hit.nz);
-    if (this.form === 'velo' && hit.kind === 'building' && this.speed > 22 && into > 0.55 && hit.ref.h > 3 && !this.wallRun && Input.down('KeyW')) {
-      this.wallRun = { b: hit.ref, nx: hit.nx, nz: hit.nz };
-      this.moveYaw = Math.atan2(-hit.nx, -hit.nz);
+    // a building's face (not its corner, and not a dumpster)
+    const wall = hit.kind === 'building' && !hit.ref.small && (Math.abs(hit.nx) > 0.9 || Math.abs(hit.nz) > 0.9);
+    if (this.form === 'velo' && wall && !this.thrown && this.speed > 22 && into > 0.55 && hit.ref.h > 3 && this.pos.y < hit.ref.h - 1 && !this.wallRun && Input.down('KeyW')) {
+      this.wallRun = { b: hit.ref, nx: Math.round(hit.nx), nz: Math.round(hit.nz) };
+      this.moveYaw = Math.atan2(-this.wallRun.nx, -this.wallRun.nz);
       G.audio.play('whoosh');
-      G.hud.toast('Wall-run!', 0.8);
+      G.hud.toast(this._toldKick ? 'Wall-run!' : 'Wall-run! SPACE kicks off the wall.', this._toldKick ? 0.8 : 1.6);
+      this._toldKick = true;
       return;
     }
     if (this.wallRun) return;
+    if (this.form === 'quad' && wall && !this.onGround && hit.ref.h >= 6 && !this.skyhook && !this.thrown) {
+      const b = hit.ref, nx = Math.round(hit.nx), nz = Math.round(hit.nz);
+      // hands can reach the roof: haul himself up onto it
+      if (this.pos.y >= b.h - this.height * HANG) { this.mantle(b, nx, nz); return; }
+      // an aimed leap grabs on where it meets the wall; an unaimed one still rising rides up the
+      // face and grabs on near the top of the arc
+      if (this.clingCd <= 0 && (this.vel.y < 6 || this.leaping && this.leapExact) && into > -0.3) { this.grabWall(b, nx, nz); return; }
+      if (into > 0) this.speed = Math.min(this.speed, 3); // (a leap away from it just grazes it)
+      return;
+    }
     if (into > 0.3) {
       if (this.form === 'velo' && this.speed > 15) {
         this.speed *= 0.35;
@@ -603,15 +804,26 @@ export class Player {
   onLand(v) {
     if (this.form === 'quad') {
       const big = this.leaping || v > 18;
+      // the harder he comes down, the harder it hits (see quadSlam)
+      const { k, s } = quadSlam(v, big);
       const p = new V3(this.pos.x, this.pos.y + 0.3, this.pos.z);
-      G.fx.decal('crater', p.x, p.z, big ? 6 : 3, 40, undefined, 1, { y: this.pos.y });
-      G.fx.dust(p, big ? 26 : 10, big ? 2.5 : 1.2);
-      G.fx.ring(p, 0xffe0c0, 1, big ? 11 : 5, 0.5, { intensity: 1.2 });
-      G.fx.shake(big ? 1.0 : 0.4);
+      G.fx.decal('crater', p.x, p.z, (big ? 6 : 3) * s, 40, undefined, 1, { y: this.pos.y });
+      // (a Skyhook's slam is filmed up close in slow motion: less dust, or it's all the shot shows)
+      G.fx.dust(p, Math.round((big ? 26 : 10) * s * (this.skyhook ? 0.2 : 1)), (big ? 2.5 : 1.2) * s);
+      G.fx.ring(p, 0xffe0c0, 1, (big ? 11 : 5) * s, 0.5, { intensity: 1.2 });
+      G.fx.shake(Math.min(1.8, (big ? 1.0 : 0.4) * s));
       G.audio.play('land');
-      G.enemies.aoe(p, big ? 7 : 4, big ? 45 : 15, { knock: 14, up: 9, stun: 0.8 });
-      G.world.smash(p, big ? 4 : 2);
-      if (this.pos.y > 1 && big) G.hud.toast('The roof groans under the impact!', 1.2);
+      // (whatever he Skyhooked, coming down in his fists, takes its own blow: skyhookLand)
+      const caught = this.skyhook?.e;
+      G.enemies.aoe(p, (big ? 7 : 4) * s, (big ? 45 : 15) * k, { knock: 14 * s, up: 9 * s, stun: 0.8 * s, exclude: caught });
+      G.world.smash(p, (big ? 4 : 2) * s);
+      if (k >= 1.6 && !this.skyhook) { // (a Skyhook's slam has its own finish: skyhookLand)
+        G.hud.toast(`${k >= 2.6 ? 'METEOR DROP' : 'SKYFALL'}! ×${k.toFixed(1)} impact`, 1.4);
+        G.fx.ring(p, 0xffb080, 1, 15 * s, 0.7, { intensity: 1.6 });
+        G.world.glassShatter(p, 10 * s);
+        G.audio.play('explode');
+        G.hud.flash('#ffe0c0', 0.2, 0.25);
+      } else if (this.pos.y > 1 && big) G.hud.toast('The roof groans under the impact!', 1.2);
       this.speed *= 0.3;
     } else if (this.form === 'shard' && v > 16) {
       G.fx.decal('crater', this.pos.x, this.pos.z, 3, 25, undefined, 1, { y: this.pos.y });
@@ -621,6 +833,611 @@ export class Player {
       G.fx.dust(this.pos, 6, 0.8);
       if (this.form === 'cinder') G.fx.decal('scorch', this.pos.x, this.pos.z, 2, 15, undefined, 1, { y: this.pos.y });
     }
+  }
+
+  // over the top of a wall (from a wall-run, a climb or a leap) and onto the roof, just past the edge
+  mantle(b, nx, nz) {
+    const p = mantleSpot(b, nx, nz, this.pos);
+    this.vel.y = 0;
+    this.onGround = true; this.leaping = false; this.plunge = false;
+    this.wallRun = null; this.cling = null;
+    this.moveYaw = this.facing = Math.atan2(-nx, -nz);
+    this.speed = 0;
+    G.fx.dust(new V3(p.x + nx * 0.6, b.h + 0.2, p.z + nz * 0.6), 8, 1.2);
+    G.fx.shake(0.35); G.audio.play('land');
+    G.hud.toast('Up and over!', 0.9);
+  }
+
+  // Velocirazor off the top of a wall-run: over the parapet with all his speed, and the upward
+  // run carries him on into the air over the roof (and maybe off the far side)
+  vault(b, nx, nz) {
+    const p = this.pos;
+    if (nx) p.x = (nx > 0 ? b.maxX : b.minX) - nx * 0.6;
+    else p.z = (nz > 0 ? b.maxZ : b.minZ) - nz * 0.6;
+    p.y = b.h + 0.1;
+    this.wallRun = null; this.onGround = false;
+    this.vel.y = clamp(this.speed * 0.4, 8, 16);
+    this.moveYaw = this.facing = Math.atan2(-nx, -nz);
+    G.audio.play('whoosh');
+    G.fx.emit('add', this.center(), { count: 18, color: 0x3a8cff, spread: 4, life: [0.2, 0.45], size: [0.25, 0.5], intensity: 2.2 });
+    G.hud.toast('Up and over!', 0.9);
+  }
+
+  // Quadbrute digs all four hands into a building's face
+  grabWall(b, nx, nz) {
+    const impact = -this.vel.y;
+    this.cling = { b, nx, nz };
+    this.leaping = false; this.plunge = false;
+    this.speed = 0; this.vel.set(0, 0, 0);
+    this.moveYaw = this.facing = Math.atan2(-nx, -nz);
+    const hands = this.handsOnWall(_v);
+    G.fx.emit('norm', hands, { add: false, count: 16, color: 0x8a8478, spread: 3, up: 1, life: [0.5, 1.1], size: [0.1, 0.28], grav: -20, drag: 0.3 });
+    G.fx.dust(hands, 8, 1.2);
+    G.fx.shake(0.3 + clamp(impact / 60, 0, 0.4));
+    G.audio.play('land'); G.audio.play('crack');
+    if (!this._toldCling) { this._toldCling = true; G.hud.toast('Hanging on! Look across, hold SPACE to aim a leap, release to jump · SHIFT lets go', 3.5); }
+  }
+  handsOnWall(out) {
+    const c = this.cling;
+    return out.set(this.pos.x - c.nx * this.radius, this.pos.y + this.height * 0.85, this.pos.z - c.nz * this.radius);
+  }
+
+  // On the wall he just hangs there: his way off is a leap away from it (updateLeapAim) or
+  // letting go (Shift).
+  updateCling(dt, canAct) {
+    const c = this.cling, b = c.b, p = this.pos;
+    // feet against the face, within its width
+    const r = this.radius, m = r * 0.5;
+    if (c.nx) { p.x = (c.nx > 0 ? b.maxX : b.minX) + c.nx * r; p.z = clamp(p.z, b.minZ + m, b.maxZ - m); }
+    else { p.z = (c.nz > 0 ? b.maxZ : b.minZ) + c.nz * r; p.x = clamp(p.x, b.minX + m, b.maxX - m); }
+    p.y = Math.min(p.y, b.h - this.height * HANG);
+    this.vel.set(0, 0, 0); this.speed = 0; this.onGround = false;
+    this.moveYaw = this.facing = Math.atan2(-c.nx, -c.nz);
+    if (canAct && (Input.hit('ShiftLeft') || Input.hit('ShiftRight'))) this.letGo();
+  }
+
+  // drop off the wall (pushing away from it a little); landing still slams
+  letGo() {
+    const c = this.cling;
+    if (!c) return;
+    this.cling = null; this.clingCd = 0.5;
+    this.moveYaw = Math.atan2(c.nx, c.nz); this.speed = 2;
+    this.vel.y = 0;
+    this.leaping = true; this.onGround = false;
+  }
+
+  // ------------------------------------------------------------------ Quadbrute's aimed leap
+  // Hold Space (standing, or hanging on a wall) to aim: an arc and a ring show where he'll come
+  // down. Release to leap there.
+  updateLeapAim(dt, canAct) {
+    const can = canAct && (this.onGround || this.cling) && !this.vortex && this.spinout <= 0;
+    if (can && Input.hit('Space')) { this.leapAim = true; this.leapCharge = 0; }
+    // Esc calls it off (Space has to come up and go down again to aim another). With the mouse
+    // locked the browser keeps Esc for itself: main.js calls cancelLeap when the lock goes.
+    if (this.leapAim && Input.hit('Escape')) this.cancelLeap();
+    if (!can || !this.leapAim) {
+      if (this.leapAim || this.arc.visible) { this.leapAim = false; this.hideLeap(); }
+      return;
+    }
+    // holding Space winds him up: the longer, the harder he launches (up to a full charge). (Not
+    // on the frame it comes up: he leaps with exactly the charge the preview last showed.)
+    if (Input.down('Space')) this.leapCharge = Math.min(1, this.leapCharge + dt / LEAP.charge);
+    this.st.squash = this.onGround ? 0.22 * this.leapCharge : 0;
+    const L = this.planLeap();
+    if (!this.cling) this.facing = turnToward(this.facing, L.yaw, 6 * dt);
+    if (Input.down('Space')) { this.showLeap(L, this.canSkyhook() ? this.trackHookTargets(dt) : null); return; }
+    this.leapAim = false;
+    this.hideLeap();
+    this.leapTo(L);
+  }
+  // drop the leap he's aiming without jumping; false if he wasn't aiming one
+  cancelLeap(msg = 'Leap called off') {
+    if (!this.leapAim) return false;
+    this._cancelAt = performance.now();
+    this.leapAim = false; this.leapCharge = 0;
+    this.hideLeap();
+    G.audio.play('whoosh', 0.15);
+    G.hud.toast(msg, 1.2);
+    return true;
+  }
+  hideLeap() {
+    this.arc.visible = this.arcRing.visible = this.splash.visible = false;
+    this.st.squash = 0;
+    this._leapInfo = '';
+    G.hud?.setLeap(null);
+    G.hud?.setHook(null);
+  }
+
+  // The launch for the leap he's winding up. The target is the spot under the crosshair (no aim
+  // assist: robots and rivals aren't locked onto, the player leads them): a roof, the street, or
+  // the face of another building (he'll grab on, chest at the crosshair). Once the charge is
+  // enough to reach it he lands right on it: onto a wall straight and fast, with all the charge's
+  // speed; onto the street or a roof over an arc that goes higher the more he charges. Until then (or with nothing under the crosshair: the sky, the wall he's
+  // hanging on) he launches as hard as the charge allows, toward it, rising at least a little,
+  // and comes down wherever that takes him. Off a wall he always leaps away from it.
+  // Returns { vy, speed, yaw, exact, T (the crosshair's spot, or null) }.
+  planLeap() {
+    const p = this.pos, a = this.aim, W = G.world, c = this.cling, R = this.radius, H = this.height;
+    const vmax = lerp(LEAP.vMin, LEAP.vMax, this.leapCharge);
+    const T = this._leapT || (this._leapT = new V3()), u = this._leapU || (this._leapU = new V3());
+    const L = this._leap || (this._leap = {});
+    const wallN = L.wallN || (L.wallN = new V3());
+    // always exactly the spot under the crosshair, never a lock onto a robot or rival: the player
+    // leads a moving target himself
+    let target = false, onWall = false;
+    const t = W.raycast(a.origin, a.dir, 200);
+    if (t < 200) {
+      T.copy(a.origin).addScaledVector(a.dir, t);
+      const s = W.surfaceNormal(T, wallN);
+      onWall = s.n.y < 0.5;
+      target = !(onWall && c && s.b === c.b);
+      if (target && onWall) {
+        T.x += s.n.x * (R + 0.05); T.z += s.n.z * (R + 0.05); T.y = Math.max(0, T.y - H * 0.45);
+      }
+    }
+    const hx = T.x - p.x, hz = T.z - p.z, d = Math.hypot(hx, hz);
+    if (target && c && hx * c.nx + hz * c.nz < LEAP.away * d) target = false; // (back into his own wall)
+    L.T = target ? T : null; L.reach = null;
+    if (target) {
+      const dy = T.y - p.y;
+      // the gentlest launch that gets there at all (a lob): the charge it takes is the bar's tick
+      const need = Math.sqrt(GRAV * (dy + Math.hypot(dy, d)));
+      L.reach = (need - LEAP.vMin) / (LEAP.vMax - LEAP.vMin);
+      if (need <= vmax) {
+        L.yaw = d > 0.01 ? Math.atan2(hx, hz) : this.facing; L.exact = true;
+        if (onWall) {
+          // A wall: straight at it, with all of the charge's speed on the flattest arc that gets
+          // there (a quick pounce across an alley or up the face).
+          if (d < 0.3) { L.vy = dy > 0 ? vmax : 0; L.speed = 0; }
+          else {
+            const v2 = vmax * vmax, disc = Math.max(0, v2 * v2 - GRAV * (GRAV * d * d + 2 * dy * v2));
+            const th = Math.atan((v2 - Math.sqrt(disc)) / (GRAV * d));
+            L.vy = vmax * Math.sin(th); L.speed = vmax * Math.cos(th);
+          }
+          return L;
+        }
+        // The street or a roof: the charge sets how high the arc goes over the same spot. A tap
+        // barely hops (off a wall, he all but lets himself drop onto it); a full charge goes as
+        // high as he can and comes down from there (time to line up a plunge, and a harder slam).
+        const arcTo = (apex) => {
+          const vy = Math.sqrt(2 * GRAV * Math.max(0, apex - p.y)), time = vy / GRAV + Math.sqrt(2 * Math.max(0, apex - T.y) / GRAV);
+          L.vy = vy; L.speed = d / Math.max(time, 1e-3);
+          return Math.hypot(L.vy, L.speed);
+        };
+        const floor = Math.max(p.y, T.y) + 0.3, top = p.y + vmax * vmax / (2 * GRAV);
+        // (the apex of the gentlest launch: the reachable peaks lie on either side of it)
+        let a0 = floor, a1 = Math.max(floor, top);
+        for (let i = 0; i < 40; i++) { const m1 = a0 + (a1 - a0) / 3, m2 = a1 - (a1 - a0) / 3; if (arcTo(m1) < arcTo(m2)) a1 = m2; else a0 = m1; }
+        const mid = (a0 + a1) / 2;
+        let lo = floor;
+        if (arcTo(floor) > vmax) { let x = floor, y = mid; for (let i = 0; i < 24; i++) { const m = (x + y) / 2; if (arcTo(m) <= vmax) y = m; else x = m; } lo = y; }
+        let hi = mid;
+        { let x = mid, y = Math.max(mid, top); for (let i = 0; i < 24; i++) { const m = (x + y) / 2; if (arcTo(m) <= vmax) x = m; else y = m; } hi = x; }
+        arcTo(lerp(lo, hi, this.leapCharge));
+        return L;
+      }
+      u.set(hx, T.y - (p.y + H * 0.5), hz).normalize();
+    } else u.copy(a.dir);
+    // the charge isn't enough (or there's nothing to land on): full power that way
+    const h = Math.hypot(u.x, u.z);
+    let yaw = h > 1e-3 ? Math.atan2(u.x, u.z) : this.facing;
+    let el = Math.atan2(u.y, h);
+    if (c) {
+      // turn the heading away from the wall, so at least LEAP.away of it points out
+      const out = Math.sin(yaw) * c.nx + Math.cos(yaw) * c.nz;
+      if (out < LEAP.away || h < 1e-3) {
+        let tx = Math.sin(yaw) - out * c.nx, tz = Math.cos(yaw) - out * c.nz;
+        const tl = Math.hypot(tx, tz), k = Math.sqrt(1 - LEAP.away * LEAP.away);
+        if (tl > 1e-3) { tx = tx / tl * k + c.nx * LEAP.away; tz = tz / tl * k + c.nz * LEAP.away; } else { tx = c.nx; tz = c.nz; }
+        yaw = Math.atan2(tx, tz);
+      }
+    }
+    el = clamp(el, c ? 0.2 : 0.55, 1.4);
+    L.vy = Math.sin(el) * vmax; L.speed = Math.cos(el) * vmax; L.yaw = yaw; L.exact = false;
+    return L;
+  }
+
+  // Fly the leap ahead of time with the same physics update() and collide() will use (his body's
+  // width, the step-up onto roofs, riding up a wall he brushes, the grab, the haul over the top),
+  // so the preview ends exactly where he will. Fills the arc's points (feet, every 3rd step) and
+  // returns { kind: 'land' | 'grab' | 'mantle' | 'hook' | 'none', at, n (the surface's normal),
+  // impact, hook (what Skyhook catches) }. hooks: what's in the air to catch ({ e, v }, see
+  // trackHookTargets), or null.
+  simLeap(L, hooks = null) {
+    const W = G.world, E = G.enemies, R = this.radius, H = this.height, foot = R * 0.6, extra = G.crystals.colliders();
+    const S = this._sim || (this._sim = { at: new V3(), n: new V3(), p: new V3(), hc: new V3() });
+    S.hook = null;
+    const p = S.p.copy(this.pos), arr = this.arc.geometry.attributes.position.array;
+    const mx = Math.sin(L.yaw), mz = Math.cos(L.yaw), dt = 1 / 60;
+    let speed = L.speed, vy = L.vy, cd = 0.35, n = 0;
+    const put = () => { arr[n * 3] = p.x; arr[n * 3 + 1] = p.y + 0.1; arr[n * 3 + 2] = p.z; n++; };
+    const finish = (kind) => { S.kind = kind; S.count = n; return S; };
+    put();
+    for (let i = 1; n < ARC_N - 1; i++) {
+      cd -= dt;
+      vy -= GRAV * dt;
+      const prevY = p.y;
+      p.x += mx * speed * dt; p.y += vy * dt; p.z += mz * speed * dt;
+      if (p.y > 80) { p.y = 80; vy = Math.min(vy, 0); }
+      // Skyhook: does he meet something in the air, where it will be by then?
+      if (hooks) {
+        const t = i * dt, cy = p.y + H * 0.55;
+        for (const h of hooks) {
+          const c = E.center(h.e, S.hc).addScaledVector(h.v, t);
+          if (Math.hypot(c.x - p.x, c.y - cy, c.z - p.z) - h.e.radius < R + SKYHOOK_REACH) {
+            put(); S.at.copy(c); S.hook = h.e; S.impact = 0;
+            return finish('hook');
+          }
+        }
+      }
+      const from = Math.max(prevY, p.y);
+      let gy = W.groundY(p.x, p.z, from, foot);
+      const landed = () => { p.y = gy; put(); S.at.copy(p); S.n.set(0, 1, 0); S.impact = Math.max(-vy, Math.hypot(vy, speed)); return finish('land'); };
+      if (p.y <= gy) return landed();
+      const hit = W.resolveCircle(p, R, extra);
+      if (hit) {
+        const into = -(mx * hit.nx + mz * hit.nz), b = hit.ref;
+        if (hit.kind === 'building' && !b.small && (Math.abs(hit.nx) > 0.9 || Math.abs(hit.nz) > 0.9) && b.h >= 6) {
+          const nx = Math.round(hit.nx), nz = Math.round(hit.nz);
+          if (p.y >= b.h - H * HANG) {
+            put(); mantleSpot(b, nx, nz, p); put();
+            S.at.copy(p); S.n.set(0, 1, 0); S.impact = 0;
+            return finish('mantle');
+          }
+          if (cd <= 0 && (vy < 6 || L.exact) && into > -0.3) {
+            put(); S.n.set(nx, 0, nz);
+            S.at.set(p.x - nx * R, p.y + H * 0.6, p.z - nz * R); // (on the face, about at his chest)
+            S.impact = 0;
+            return finish('grab');
+          }
+          if (into > 0) speed = Math.min(speed, 3);
+        } else if (into > 0.3) speed *= 1 - into * 0.6;
+      }
+      gy = W.groundY(p.x, p.z, Math.max(from, p.y), foot);
+      if (p.y <= gy) return landed();
+      if (i % 3 === 0) put();
+      if (i > 600) break;
+    }
+    S.at.copy(p);
+    return finish('none');
+  }
+
+  // Draw the arc he'd fly and a ring where it ends: on the street or a roof, on a wall (he'll grab
+  // on there) or just over a roof's edge (he'll haul himself up). Coming down on a roof or the
+  // street, the splash disc shows what his slam will cover at that impact speed (brightest in the
+  // middle, where it hits hardest).
+  showLeap(L, hooks = null) {
+    const S = this.simLeap(L, hooks), g = this.arc.geometry;
+    g.attributes.position.needsUpdate = true;
+    g.setDrawRange(0, S.count);
+    g.computeBoundingSphere();
+    this.arc.computeLineDistances();
+    this.arc.visible = true;
+    const r = this.arcRing, sp = this.splash, end = S.at, nrm = S.n, hook = S.kind === 'hook';
+    // (gold while the leap is on course to Skyhook something)
+    if (!this._arcCol) this._arcCol = [this.arc.material.color.clone(), this.arcRing.material.color.clone()];
+    this.arc.material.color.copy(hook ? HOOK_COL : this._arcCol[0]);
+    r.material.color.copy(hook ? HOOK_COL : this._arcCol[1]);
+    r.visible = S.kind !== 'none';
+    sp.visible = false;
+    const charging = this.leapCharge < 1;
+    let info = `Leap ${Math.round(this.leapCharge * 100)}%${charging ? ' (hold to charge)' : ''}`;
+    if (hook) {
+      // the ring hangs around the target in the air, facing the camera
+      r.position.copy(end);
+      r.lookAt(G.camera.position);
+      r.scale.setScalar((S.hook.radius + 0.8) * (1 + Math.sin(this.st.t * 14) * 0.12));
+    } else if (r.visible) {
+      r.position.copy(end).addScaledVector(nrm, 0.08);
+      r.lookAt(end.x + nrm.x, end.y + nrm.y, end.z + nrm.z);
+      r.scale.setScalar(this.radius * (1 + Math.sin(this.st.t * (6 + 10 * this.leapCharge)) * 0.07));
+    }
+    // the HUD reticle: gold on what this leap will catch, dim on anything else in the air nearby
+    let mark = null, markMode = null;
+    if (hook) { mark = G.enemies.center(S.hook, _v2); markMode = 'lock'; }
+    else if (hooks?.length) {
+      let bd = Infinity;
+      for (const h of hooks) { const c = G.enemies.center(h.e, _v3), d = c.distanceTo(this.pos); if (d < bd) { bd = d; mark = _v2.copy(c); } }
+      markMode = 'near';
+    }
+    G.hud.setHook(mark && this.screenOf(mark), markMode);
+    if (hook) info += ` · SKYHOOK! He'll catch ${S.hook.rival != null ? 'him' : 'it'} in the air and drag ${S.hook.rival != null ? 'him' : 'it'} down`;
+    else if (S.kind === 'land') {
+      if (S.impact > LEAP.slam) {
+        const Q = quadSlam(S.impact);
+        sp.visible = true;
+        sp.position.copy(end).setY(end.y + 0.05);
+        sp.rotation.set(-Math.PI / 2, 0, 0);
+        sp.scale.setScalar(Q.r);
+        info += ` · slam ×${Q.k.toFixed(1)}: ${Math.round(Q.dmg)} damage in the middle, half at the edge, ${Q.r.toFixed(0)} m radius`;
+      } else info += ' · soft landing';
+    } else if (S.kind === 'grab') info += ' · grabs the wall';
+    else if (S.kind === 'mantle') info += ' · hauls himself onto the roof';
+    // did the crosshair's spot come within reach? (a wall target is where his chest will be)
+    const T = L.T;
+    // (hauled over the edge: on target if it was the roof or the top of that wall)
+    const H = this.height, mant = S.kind === 'mantle';
+    const hit = T && S.kind !== 'none' && Math.hypot(end.x - T.x, end.z - T.z) < (mant ? 3.5 : 2.5) &&
+      (mant ? T.y > end.y - 1.5 * H && T.y < end.y + 1 : Math.abs((S.kind === 'grab' ? end.y - H * 0.6 : end.y) - T.y) < 2.5);
+    if (hook) { /* (the crosshair's spot doesn't matter: he never gets there) */ }
+    else if (hit) info += ' · on target';
+    else if (T && L.exact) info += ' · something is in the way';
+    else if (T && charging) info += ' · keep charging to reach the crosshair';
+    else if (hooks?.length) info += ' · lead a target in the air to SKYHOOK it';
+    this._leapInfo = info;
+    G.hud.setLeap(this.leapCharge, L.reach, hook);
+  }
+  // where a point in the world is on screen (px), or null behind the camera
+  screenOf(p) {
+    const v = _v3.copy(p).project(G.camera);
+    if (v.z > 1) return null;
+    return { x: (v.x + 1) / 2 * innerWidth, y: (1 - v.y) / 2 * innerHeight };
+  }
+
+  leapTo(L) {
+    const c = this.cling;
+    if (c) {
+      const hands = this.handsOnWall(new V3());
+      G.fx.emit('norm', hands, { add: false, count: 22, color: 0x8a8478, spread: 5, up: 2, life: [0.6, 1.2], size: [0.14, 0.32], grav: -20, drag: 0.3 });
+      G.fx.dust(hands, 12, 1.6);
+      G.audio.play('land');
+    } else {
+      G.fx.dust(new V3(this.pos.x, this.pos.y + 0.2, this.pos.z), 14, 2);
+      G.fx.decal('crater', this.pos.x, this.pos.z, 2.5, 20, undefined, 1, { y: this.pos.y });
+    }
+    this.cling = null; this.clingCd = 0.35;
+    this.leaping = true; this.onGround = false; this.plunge = false; this.leapExact = L.exact;
+    this.vel.y = L.vy; this.speed = L.speed;
+    this.moveYaw = this.facing = L.yaw;
+    this.vel.x = Math.sin(L.yaw) * L.speed; this.vel.z = Math.cos(L.yaw) * L.speed;
+    G.audio.play('whoosh');
+    G.fx.shake(0.25 + 0.3 * this.leapCharge);
+  }
+
+  // ------------------------------------------------------------------ Quadbrute's Skyhook
+  // Mid-leap, anything in the air within arm's reach gets caught: a flying robot, or a rival off
+  // the ground (Cinderskull on his jets, Velocirazor up a wall, another Quadbrute mid-leap). He
+  // wraps it up and they both come down hard. A robot rides down in his fists and is piledriven
+  // into the street; a rival's own machine is told to drop him out of the sky ('yank': no jets
+  // for a moment), and he takes the crash when Quadbrute lands.
+  // can Skyhook catch it? (in the air: a flying robot, or a rival off the ground; no bosses)
+  hookable(e) {
+    if (e.dead || e.grabbed || (e.boss && e.rival == null)) return false;
+    if (e.rival != null) return e.pos.y > G.world.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5) + 1.2;
+    // (e.launched: a ground robot thrown into the air by another alien's move, till it lands)
+    return !!e.flying || !!e.launched;
+  }
+  canSkyhook() { return this.form === 'quad' && !this.held && !this.skyhook && this.ready('skyhook'); }
+  trySkyhook() {
+    if (!this.leaping || this.onGround || this.cling || !this.canSkyhook()) return;
+    const E = G.enemies, c = this.center(_v3);
+    let best = null, bd = Infinity;
+    for (const e of E.list) {
+      if (!this.hookable(e)) continue;
+      const d = E.center(e, _v2).distanceTo(c) - e.radius;
+      // (a little more reach than the preview counts on, so a gold preview always catches)
+      if (d < this.radius + SKYHOOK_REACH + 0.5 && d < bd) { bd = d; best = e; }
+    }
+    if (best) this.skyhookGrab(best);
+  }
+  // The airborne foes in range while he aims, with how fast each is moving (frame to frame), so
+  // the preview can tell whether the leap will meet one where it's going to be.
+  trackHookTargets(dt) {
+    const E = G.enemies, list = this._hookList || (this._hookList = []), vel = this._hookVel || (this._hookVel = new Map());
+    list.length = 0;
+    for (const e of E.list) {
+      if (!this.hookable(e) || e.pos.distanceTo(this.pos) > 70) { vel.delete(e); continue; }
+      let v = vel.get(e);
+      if (!v) vel.set(e, (v = { p: e.pos.clone(), v: new V3() }));
+      else if (dt > 0) { _v.subVectors(e.pos, v.p).divideScalar(dt); if (_v.lengthSq() < 60 * 60) v.v.lerp(_v, 0.35); v.p.copy(e.pos); }
+      list.push({ e, v: v.v });
+    }
+    return list;
+  }
+  skyhookGrab(e) {
+    const E = G.enemies, rival = e.rival != null;
+    this.cool('skyhook');
+    E.damage(e, 20, { stun: 1 });
+    if (!rival && !e.dead) { E.grab(e); this.held = { kind: 'enemy', ref: e }; this.st.holding = 'enemy'; }
+    else if (rival) G.mp?.yank(e.rival, this.pos);
+    // he hoists it up (a moment's hang at the top), then both of them come down hard
+    this.plunge = true; this.leaping = true;
+    this.vel.y = 3;
+    this.speed *= 0.5;
+    // ...with some flair on the way (SKY_MOVES; none if it's too short a drop to fit one in)
+    const g = GRAV * 2.2, h = Math.max(0.1, this.pos.y - G.world.groundY(this.pos.x, this.pos.z, this.pos.y));
+    const tf = (this.vel.y + Math.sqrt(this.vel.y * this.vel.y + 2 * g * h)) / g;
+    const opts = this.speed > 5 ? ['flip', 'corkscrew'] : ['spin', 'barrel'];
+    const move = h < 2.5 ? null : SKY_MOVES[G.skyMove] ? G.skyMove : opts[Math.random() * 2 | 0];
+    this.skyhook = { e, rival, tg: 0, tf, move };
+    // the main event, as a cutscene: letterbox, time all but stops, the shot side-on
+    G.skycut.start(this, e, rival);
+    // (effects play out in slow motion with the camera in close: kept small, or they white out
+    // the very moment they're there to show)
+    const at = E.center(e, new V3());
+    G.fx.ring(at, 0xffd27a, 0.6, 4, 0.3, { vertical: true, lookAt: G.camera.position, intensity: 0.8 });
+    G.fx.sparks(at, 0xffd080, 16, 10);
+    G.fx.emit('add', at, { count: 12, color: 0xffe0a0, spread: 6, life: [0.2, 0.45], size: [0.08, 0.18], intensity: 1.2, drag: 1.5 });
+    G.fx.shake(0.7);
+    G.audio.play('punch'); G.audio.play('grab'); G.audio.play('clap', 0.5);
+    G.hud.flash('#fff1c4', 0.3, 0.2);
+  }
+  skyhookLand() {
+    const s = this.skyhook, E = G.enemies, e = s.e;
+    this.skyhook = null;
+    const fd = this.facingDir(new V3());
+    let after = null;
+    if (!s.rival) {
+      if (this.held?.ref === e) { this.held = null; this.st.holding = null; }
+      if (!e.dead) {
+        const g = this.pos.clone().addScaledVector(fd, 2);
+        E.pile(e, g.setY(G.world.groundY(g.x, g.z, this.pos.y + 1)));
+        G.fx.decal('crater', g.x, g.z, 3, 30, undefined, 1, { y: g.y });
+        // it stays jammed head-first in the street for the slam's shot, and takes the blow as the
+        // cutscene hands back (its blast, slowed down right in front of the camera, whited it out)
+        after = () => { if (!e.dead) E.damage(e, 45, {}); };
+      }
+    } else {
+      // the rival is driven into the street in front of him: put down there on this screen (held
+      // there a moment, until his own machine's updates catch up) and his machine told to do the same
+      const g = this.pos.clone().addScaledVector(fd, 2.2);
+      g.y = G.world.groundY(g.x, g.z, this.pos.y + 1);
+      const r = G.mp?.remotes.get(e.rival);
+      if (r && !r.down) { r.carried = false; r.pos.copy(g); r.pinT = 0.5; }
+      G.mp?.hookSlam(e.rival, g);
+      G.fx.decal('crater', g.x, g.z, 3, 30, undefined, 1, { y: g.y });
+      if (!e.dead) E.damage(e, 30, { knock: fd.clone().multiplyScalar(3) });
+    }
+    // and the finish: a hit-stop on impact (the cutscene's), the street caves in, the title card
+    G.skycut.slam(s.rival, after);
+    this.startAtk('smash', 0.5); this.atkTime = 0.22; // (all four fists already driven into the street)
+    const p = new V3(this.pos.x, this.pos.y + 0.3, this.pos.z), at = p.clone().addScaledVector(fd, 2);
+    G.fx.decal('crater', at.x, at.z, 8, 40, undefined, 1, { y: this.pos.y });
+    G.fx.ring(p, 0xffd27a, 1, 18, 0.7, { intensity: 1.1 });
+    G.fx.ring(p, 0xffffff, 0.5, 11, 0.45, { intensity: 0.8 });
+    G.fx.dust(p, 5, 2.4);
+    G.fx.emit('norm', p, { add: false, count: 30, color: 0x6e6a62, spread: 12, up: 9, life: [0.6, 1.2], size: [0.12, 0.3], grav: -26, drag: 0.2 });
+    G.world.glassShatter(p, 16);
+    G.fx.shake(1.8);
+    G.hud.flash('#ffffff', 0.35, 0.25);
+    G.audio.play('explode'); G.audio.play('punch'); G.audio.play('land');
+  }
+
+  // Mid-Skyhook: the flip or spin (about his middle, not his feet), and what he caught held up
+  // over his head through it. After the model's pose is set.
+  skyhookPose(m) {
+    const s = this.skyhook, H = this.height, hc = H * 0.5;
+    const mv = SKY_MOVES[s.move], f = mv ? ss01(0.12, 0.92, s.tg / s.tf) * TAU : 0;
+    const pitch = mv ? f * mv[0] : 0, spin = mv ? f * mv[1] : 0, roll = mv ? f * mv[2] : 0;
+    const yaw = this.facing + spin;
+    this.st.hkP = pitch; this.st.hkY = spin; this.st.hkR = roll; // (sent on: everyone else sees it too)
+    skyPose(m, this.pos, H, pitch, yaw, roll);
+    const piv = _v.set(this.pos.x, this.pos.y + hc, this.pos.z);
+    const e = s.e;
+    if (s.rival) {
+      // a rival rides down in his fists too (on this screen: his own machine pins him to this
+      // Quadbrute as it sees him, Player.updateCarried, until the slam lets him go)
+      const r = G.mp?.remotes.get(e.rival);
+      if (r && !r.down) {
+        carryPose(this.pos, H, pitch, yaw, r.height, r.carry || (r.carry = carrySlot()), roll);
+        r.carried = true;
+        r.pos.copy(r.carry.p);
+      }
+    } else if (this.held?.ref === e && !e.dead) {
+      const eh = (e.height || 1.6) * 0.5;
+      e.pos.copy(piv).add(_v2.set(0, H + 0.5 + eh - hc, 0.4).applyEuler(m.root.rotation));
+      e.pos.y -= eh;
+      e.yaw = yaw + Math.PI;
+    }
+  }
+
+  // A rival Quadbrute's Skyhook caught this player in the air (by: that player's id). He's
+  // helpless in its fists until it lands: pinned to it as this machine sees it (updateCarried),
+  // flipped or spun with it, then slammed into the street when its machine says so (slammed).
+  // Watched as a cutscene of his own (at full speed: the Quadbrute's slow motion already shows in
+  // how it moves).
+  yanked(by) {
+    const r = G.mp?.remotes.get(by);
+    if (this.down || G.ult?.active || !r || r.down) return;
+    if (this.cling) this.letGo();
+    this.dropHeld(true);
+    if (this.vortex) this.endVortex();
+    this.wallRun = null; this.flying = false; this.dash = null; this.plunge = false; this.leaping = false;
+    if (this.leapAim) { this.leapAim = false; this.hideLeap(); }
+    if (this.skyhook) this.skyhook = null; // (two Quadbrutes: the one that caught the other wins)
+    this.raying = false; this.rayMesh.visible = false; this.prism = false;
+    this.stopLoops();
+    this.vel.set(0, 0, 0); this.speed = 0; this.knockV.set(0, 0, 0); this.onGround = false;
+    this.grounded = 2;
+    this.carried = { by, t: 0, low: 0 };
+    this.updateCarried(0);
+    G.skycut.finish();
+    G.skycut.start(this, null, true, { victim: r });
+    G.fx.shake(0.8);
+    G.audio.play('punch'); G.audio.play('grab');
+    G.hud.flash('#ffd27a', 0.5, 0.35);
+  }
+  // Thrown into the air by a rival's flair move (on this player's own machine: G.mp 'throw', or
+  // called directly): launched at vy up (0: just let go where he is), no flying or wall-grabbing
+  // until he lands, and the fall hurts — perM damage for each metre of drop past 3 m (from the
+  // highest he got), up to max — and leaves him flat on his back for a moment. by: who threw him
+  // (another player's id: credited with the knockout), name: what did it (for the toast).
+  throwUp(vy, o = {}) {
+    if (this.down || G.ult?.active) return;
+    if (this.cling) this.letGo();
+    this.wallRun = null; this.flying = false; this.dash = null; this.plunge = false; this.leaping = false;
+    if (this.leapAim) { this.leapAim = false; this.hideLeap(); }
+    if (this.vortex) this.endVortex();
+    this.vel.y = vy; this.onGround = false;
+    const t = this.thrown;
+    this.thrown = { by: o.by ?? null, peak: Math.max(this.pos.y, t?.peak ?? -Infinity), perM: o.perM ?? 4, max: o.max ?? 90, name: o.name || '' };
+    this.grounded = Math.max(this.grounded || 0, 30); // (until he lands: thrownLand)
+  }
+  thrownLand(gy) {
+    const t = this.thrown;
+    this.thrown = null;
+    this.grounded = 0.6;
+    const h = t.peak - gy, dmg = clamp((h - 3) * t.perM, 0, t.max);
+    if (dmg < 1) return;
+    if (t.by != null && G.mp) { G.mp.lastHitBy = t.by; G.mp.lastHitT = G.time; }
+    this.hurt(dmg, 'fall', { pvp: t.by != null });
+    this.dazed = DAZE * clamp(h / 15, 0.5, 1); this.grounded = Math.max(this.grounded, this.dazed);
+    G.fx.decal('crater', this.pos.x, this.pos.z, 2.5, 25, undefined, 1, { y: gy });
+    G.fx.dust(new V3(this.pos.x, gy + 0.2, this.pos.z), 10, 1.4);
+    G.fx.shake(Math.min(1.4, 0.4 + h / 25));
+    G.audio.play('land'); G.audio.play('punch');
+    G.hud.flash('#ffffff', 0.3, 0.25);
+    G.hud.toast(`${t.name ? t.name + ': ' : ''}a ${Math.round(h)} m fall · ${Math.round(dmg)} damage`, 1.6);
+  }
+  updateCarried(dt) {
+    const c = this.carried, r = G.mp?.remotes.get(c.by);
+    c.t += dt;
+    // it's back on the ground but no slam came (its Skyhook was cut short), or it's gone: let go
+    if (r && r.seen && !r.st.air) c.low += dt; else c.low = 0;
+    if (!r || r.down || c.t > 6 || c.low > 0.5) { this.dropCarried(); return; }
+    carryPose(r.pos, r.height, r.st.hkP || 0, r.facing + (r.st.hkY || 0), this.height, CARRY, r.st.hkR || 0);
+    this.pos.copy(CARRY.p);
+    this.vel.set(0, 0, 0); this.speed = 0; this.onGround = false;
+  }
+  dropCarried() {
+    this.carried = null;
+    this.vel.y = -8; this.onGround = false;
+    G.skycut.finish();
+  }
+  // ...and its machine says it landed: driven into the street at p
+  slammed(p) {
+    if (!this.carried) return;
+    this.carried = null;
+    G.skycut.slam(true);
+    this.pos.set(p[0], G.world.groundY(p[0], p[2], p[1] + 1), p[2]);
+    G.world.resolveCircle(this.pos, this.radius, G.crystals.colliders());
+    this.pos.y = G.world.groundY(this.pos.x, this.pos.z, this.pos.y + 1);
+    this.vel.set(0, 0, 0); this.speed = 0; this.onGround = true;
+    this.dazed = DAZE; this.grounded = Math.max(this.grounded || 0, DAZE);
+    G.fx.shake(1.6);
+    G.audio.play('land'); G.audio.play('punch');
+    G.hud.flash('#ffffff', 0.4, 0.3);
+  }
+
+  // Quadbrute, in the air: drive straight down
+  startPlunge() {
+    this.plunge = true; this.leaping = true;
+    this.vel.y = Math.min(this.vel.y, 0) - 22;
+    this.speed *= 0.4;
+    G.audio.play('whoosh');
+    G.fx.emit('add', this.center(), { count: 14, color: 0xffe0c0, spread: 3, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 1.5 });
+  }
+
+  // Velocirazor, mid wall-run: Space kicks off the wall, back the way he came
+  wallKick() {
+    const wr = this.wallRun;
+    this.wallRun = null;
+    this.moveYaw = this.facing = Math.atan2(wr.nx, wr.nz);
+    this.speed = Math.max(20, this.speed * 0.7);
+    this.vel.y = 12;
+    this.onGround = false;
+    G.audio.play('whoosh');
+    G.fx.emit('add', this.center(), { count: 16, color: 0x3a8cff, spread: 4, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
   }
 
   skid(dt) {
@@ -849,7 +1666,9 @@ export class Player {
 
         // Flame-jet flight
         this.flying = false;
-        if (Input.down('Space')) {
+        if (Input.down('Space') && this.grounded > 0) {
+          if (Input.hit('Space')) G.hud.toast('The jets won\'t light: you were just dragged down!', 1);
+        } else if (Input.down('Space')) {
           if (soak < 0.85) {
             this.flying = true;
             if (this.onGround) { this.vel.y = 6; this.onGround = false; }
@@ -873,7 +1692,8 @@ export class Player {
           G.audio.play('step', 0.15);
           if (this.onGround) G.fx.dust(this.pos.clone().setY(this.pos.y + 0.1), 3, 0.8);
         };
-        if (L && this.ready('punch') && this.held?.kind === 'tree') {
+        const free = !this.cling; // (his hands are busy holding onto a wall)
+        if (L && free && this.ready('punch') && this.held?.kind === 'tree') {
           // swing the tree overhead like a club; the third swing in a row is TIMBER!
           this.swingFin = this.chainStep('swing');
           this.cool('punch', this.swingFin ? 0.95 : 0.7);
@@ -881,7 +1701,7 @@ export class Player {
           this.swingT = this.swingFin ? 0.36 : 0.3; // lands as the slam pose completes (atkT 0.6)
           this.faceAim(2, 1);
           G.audio.play('whoosh');
-        } else if (L && this.ready('punch')) {
+        } else if (L && free && this.ready('punch')) {
           this.cool('punch');
           const arm = [1, 2, 0, 3][this.combo++ % 4];
           this.startAtk('punch', 0.32, { atkArm: arm });
@@ -895,10 +1715,8 @@ export class Player {
             G.fx.shake(fin ? 0.5 : 0.15);
             if (fin && !e.dead) {
               this.held = null; st.holding = null;
-              e.grabbed = false;
               const g = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
-              e.pos.set(g.x, G.world.groundY(g.x, g.z, this.pos.y + 1), g.z);
-              e.stun = Math.max(e.stun, 2.2); e.trip = Math.max(e.trip, 2.2);
+              E.pile(e, g.setY(G.world.groundY(g.x, g.z, this.pos.y + 1)));
               E.aoe(e.pos.clone().setY(e.pos.y + 0.6), 4, 28, { exclude: e, knock: 12, up: 6 });
               G.fx.decal('crater', g.x, g.z, 3, 30, undefined, 1, { y: e.pos.y });
               G.fx.dust(e.pos.clone().setY(e.pos.y + 0.2), 16, 1.6);
@@ -933,7 +1751,7 @@ export class Player {
           G.audio.play('land'); G.audio.play('punch');
         }
         if (this.swingT >= 0 && (this.swingT -= dt) < 0 && this.held?.kind === 'tree') this.treeImpact(this.held.ref, this.swingFin);
-        if (R && this.ready('clap')) {
+        if (R && free && this.ready('clap')) {
           this.cool('clap');
           this.startAtk('clap', 0.7);
           this.clapT = 0.38;
@@ -955,7 +1773,7 @@ export class Player {
             G.hud.flash('#ffffff', 0.25, 0.25);
           }
         }
-        if (Input.hit('KeyE') && this.ready('grab')) {
+        if (Input.hit('KeyE') && free && this.ready('grab')) {
           this.cool('grab');
           if (this.held) this.throwHeld();
           else {
@@ -963,7 +1781,7 @@ export class Player {
             const front = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
             const flat = (x, z) => Math.hypot(x - front.x, z - front.z);
             const cands = [];
-            const en = E.nearest(front, 3.4, (e) => !e.boss && !e.flying);
+            const en = E.nearest(front, 3.4, (e) => !e.boss && !e.flying && !e.grabbed);
             if (en) cands.push(['enemy', en, flat(en.pos.x, en.pos.z) - 0.5]);
             const car = G.world.nearestCar(front, 3.2);
             if (car) cands.push(['car', car, flat(car.pos.x, car.pos.z)]);
@@ -980,7 +1798,7 @@ export class Player {
               G.hud.toast('Uprooted a tree! LMB to swing it, E to throw.', 1.8);
             } else if (pick === 'enemy') {
               this.held = { kind: 'enemy', ref: en };
-              en.grabbed = true; en.caged = null;
+              E.grab(en);
               st.holding = 'enemy';
               G.audio.play('grab');
               G.hud.toast('Grabbed! LMB to pound it, E to throw.', 1.6);
@@ -1000,6 +1818,8 @@ export class Player {
           if (this.held.kind === 'enemy') {
             const e = this.held.ref;
             if (e.dead) { this.held = null; st.holding = null; }
+            // (Skyhook: hoisted overhead, wrestler-style, all the way down)
+            else if (this.skyhook?.e === e) { e.pos.copy(this.pos).addScaledVector(fd, 0.4).setY(this.pos.y + this.height + 0.5); e.yaw = this.facing + Math.PI; }
             else { e.pos.copy(this.pos).addScaledVector(fd, 1.7).setY(this.pos.y + 1.4); e.yaw = this.facing + Math.PI; }
           } else if (this.held.kind === 'tree') {
             // placed after the model animates (see update), so it sits in this frame's fists
@@ -1083,7 +1903,8 @@ export class Player {
         }
         if (Input.hit('KeyE') && this.ready('cage')) {
           let t = this.aim.target;
-          if (!t || t.pos.distanceTo(this.pos) > 40) t = E.nearest(this.pos, 18, (e) => !e.caged);
+          if (t?.rival != null) t = null; // crystal cages hold robots, not other players
+          if (!t || t.pos.distanceTo(this.pos) > 40) t = E.nearest(this.pos, 18, (e) => !e.caged && e.rival == null);
           if (t && !t.caged) {
             this.cool('cage');
             this.startAtk('cage', 0.45);
@@ -1142,22 +1963,6 @@ export class Player {
     G.fx.shake(0.3);
   }
 
-  // A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
-  // through the upper-left one, so wherever the animation puts his hands (resting over the
-  // shoulder, winding up, slamming down) the tree goes with them.
-  gripTree(t) {
-    const m = this.model, g = t.group;
-    m.root.updateMatrixWorld(true);
-    const hi = m.fistWorld(0, _v), lo = m.fistWorld(2, _v2);
-    // the trunk rests against the fists on the side away from his body, rather than running
-    // through their middles (it's thicker than his fist and would swallow it)
-    const out = _v3.subVectors(lo, this.pos).setY(0);
-    const axis = hi.sub(lo).normalize();
-    out.addScaledVector(axis, -out.dot(axis)).normalize();
-    g.quaternion.setFromUnitVectors(UP, axis);
-    g.position.copy(lo).addScaledVector(axis, -0.5).addScaledVector(out, 0.2); // a stub of trunk below the lower fist
-  }
-
   // the swung tree hits the street where its crown comes down
   treeImpact(t, fin) {
     const g = t.group;
@@ -1209,7 +2014,7 @@ export class Player {
             G.audio.play('whoosh');
           }
         } else {
-          t.tied = 6; t.stun = Math.max(t.stun, 6);
+          G.enemies.tie(t);
           G.enemies.damage(t, 10, {});
           G.fx.ring(c, 0x5aa8ff, 0.4, t.radius + 0.6, 0.4, { vertical: false });
           G.audio.play('tie');

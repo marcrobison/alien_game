@@ -23,6 +23,8 @@ export const G = {
   diff: null,        // difficulty preset (see difficulty.js)
   ult: null,         // ultimate meter + ultimate cutscenes (ultimate.js)
   combo: null,       // hit-chain combo counter + score multiplier (combo.js)
+  me: null,          // this machine's player (G.player briefly stands for another while a robot thinks)
+  mp: null,          // multiplayer session (mp.js), null in single-player
 
   camYaw: Math.PI,
   camPitch: -0.22,

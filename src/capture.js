@@ -29,8 +29,10 @@ const status = (s) => { $('capStatus').textContent = s; };
 let H = 270, cvs, ctx, rec = null, lastGrab = 0;
 // Combo demos are timed by game time, not wall time: on a slow GPU the game runs in slow motion
 // (each frame's step is capped), and game-time frame delays still play the GIF back at true speed.
+// gameClock 'real': frames timed by the game's real-time clock (G.rtime: steps still capped, so
+// a slow GPU plays back at true speed, but slow motion shows as slow motion)
 let gameClock = false;
-const clock = () => (gameClock ? G.time * 1000 : performance.now());
+const clock = () => (gameClock === 'real' ? G.rtime * 1000 : gameClock ? G.time * 1000 : performance.now());
 
 // paint a DOM text element over the frame (the GIF only sees the WebGL canvas)
 function paintText(el, alpha, glow) {
@@ -45,7 +47,10 @@ function paintText(el, alpha, glow) {
   ctx.fillStyle = cs.color;
   ctx.shadowColor = glow ? cs.color : '#000';
   ctx.shadowBlur = glow ? 10 : 4;
-  ctx.fillText(cs.textTransform === 'uppercase' ? el.textContent.toUpperCase() : el.textContent, r.left * sx, r.top * sy);
+  // (centred text, e.g. the banner, is drawn about its box's middle)
+  const mid = cs.textAlign === 'center';
+  ctx.textAlign = mid ? 'center' : 'left';
+  ctx.fillText(cs.textTransform === 'uppercase' ? el.textContent.toUpperCase() : el.textContent, (mid ? r.left + r.width / 2 : r.left) * sx, r.top * sy);
   ctx.restore();
 }
 // the combo panel: hit count, rank, multiplier, timer bar and the finisher callout
@@ -61,6 +66,33 @@ function paintCombo() {
   }
   paintText($('comboCall'), parseFloat(getComputedStyle($('comboCall')).opacity), true);
   paintText($('toast'), parseFloat(getComputedStyle($('toast')).opacity));
+  // the banner (SKYHOOK!), Quadbrute's leap bar and his Skyhook reticle
+  const bo = parseFloat($('banner').style.opacity || getComputedStyle($('banner')).opacity);
+  paintText($('bannerMain'), bo, true);
+  paintText($('bannerSub'), bo);
+  const sx = W / innerWidth, sy = H / innerHeight;
+  const lb = $('leapBar');
+  if (lb.classList.contains('on')) {
+    const tr = lb.querySelector('.lbTrack').getBoundingClientRect(), fr = $('leapFill').getBoundingClientRect();
+    ctx.save();
+    ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(tr.left * sx, tr.top * sy, tr.width * sx, tr.height * sy);
+    ctx.fillStyle = lb.classList.contains('hook') || lb.classList.contains('full') ? '#ffd27a' : lb.classList.contains('reach') ? '#ffa860' : '#ff7a3d';
+    ctx.fillRect(fr.left * sx, fr.top * sy, fr.width * sx, fr.height * sy);
+    ctx.strokeStyle = 'rgba(255,255,255,.6)'; ctx.strokeRect(tr.left * sx, tr.top * sy, tr.width * sx, tr.height * sy);
+    ctx.restore();
+    paintText(lb.querySelector('.lbLbl'), 1);
+  }
+  const hm = $('hookMark');
+  if (hm.classList.contains('on')) {
+    const r = hm.querySelector('.hkRing').getBoundingClientRect(), lock = hm.classList.contains('lock');
+    ctx.save();
+    ctx.strokeStyle = lock ? '#ffd27a' : 'rgba(255,255,255,.6)'; ctx.lineWidth = lock ? 3 : 1.5;
+    if (!lock) ctx.setLineDash([4, 3]);
+    if (lock) { ctx.shadowColor = '#ffb04a'; ctx.shadowBlur = 10; }
+    ctx.beginPath(); ctx.arc((r.left + r.width / 2) * sx, (r.top + r.height / 2) * sy, (r.width / 2) * sx, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+    paintText($('hookLbl'), 1, lock);
+  }
 }
 
 // Grab a frame straight after the composer renders (the WebGL buffer is only valid then),
@@ -87,17 +119,20 @@ function grab() {
       const cs = getComputedStyle(el), r = el.getBoundingClientRect();
       ctx.save();
       ctx.globalAlpha = op;
-      ctx.font = `${cs.fontWeight} ${parseFloat(cs.fontSize) * sy}px ${cs.fontFamily}`;
+      ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${parseFloat(cs.fontSize) * sy}px ${cs.fontFamily}`;
       ctx.letterSpacing = `${(parseFloat(cs.letterSpacing) || 0) * sy}px`;
       ctx.textBaseline = 'top';
       ctx.fillStyle = cs.color;
       ctx.shadowColor = el.id === 'cineName' ? cs.color : '#000';
       ctx.shadowBlur = el.id === 'cineName' ? 10 : 4;
-      ctx.fillText(cs.textTransform === 'uppercase' ? el.textContent.toUpperCase() : el.textContent, r.left * sx, r.top * sy);
+      const mid = cs.textAlign === 'center'; // (the Skyhook's card is centred)
+      ctx.textAlign = mid ? 'center' : 'left';
+      ctx.fillText(cs.textTransform === 'uppercase' ? el.textContent.toUpperCase() : el.textContent, (mid ? r.left + r.width / 2 : r.left) * sx, r.top * sy);
       ctx.restore();
     }
   }
-  if (gameClock) paintCombo();
+  // (the HUD is hidden while a cutscene plays)
+  if (gameClock && !G.hud.el.hud.classList.contains('cine')) paintCombo();
   rec.push({ data: ctx.getImageData(0, 0, W, H).data, t: now });
 }
 
@@ -272,7 +307,7 @@ async function recordCombo(name) {
   return encode(frames);
 }
 
-function setup() {
+function hook() {
   H = Math.round(W * innerHeight / innerWidth / 2) * 2;
   cvs = document.createElement('canvas'); cvs.width = W; cvs.height = H;
   ctx = cvs.getContext('2d', { willReadFrequently: true });
@@ -281,6 +316,10 @@ function setup() {
     G.composer.render = (...a) => { render(...a); if (rec) grab(); };
     G.composer._capHook = true;
   }
+}
+
+function setup() {
+  hook();
   // start the game without the robot waves
   $('title').classList.add('hidden');
   G.hud.show(true);
@@ -325,3 +364,19 @@ window.__at = async (t) => { while (!(G.ult.active && G.ult.t >= t)) await sleep
 window.__go = () => { G.paused = false; };
 window.__ult = async (form) => { await window.__stage(form); await sleep(1500); G.ult.charge = 1; G.ult.tryStart(); };
 window.__stage = async (form) => { setup(); const P = G.player, st = STAGE[form]; if (P.form !== 'boy') P.revert('manual'); clearStage(); P.pos.set(0, 0, 22); P.facing = P.moveYaw = Math.PI; G.camYaw = Math.PI; P.transform(form); G.watch.state = 'active'; G.watch.timeLeft = 60; P.invuln = 99; for (const [type, x, d] of st.robots) { const e = G.enemies.spawn(type, x, 22 - d); e.cd = 99; } };
+
+// Multiplayer: records whatever this player sees for `seconds` of game time (the game keeps
+// running, other players act as they like), e.g. await __recordMp('coop', 12) on the host's tab.
+// Pass { real: true } to time it in real seconds, so slow motion (a Skyhook) plays back slowed.
+window.__recordMp = async (name, seconds = 10, { real = false } = {}) => {
+  hook();
+  gameClock = real ? 'real' : true; lastGrab = 0; rec = [];
+  const now = () => (real ? G.rtime : G.time), end = now() + seconds;
+  while (now() < end) await sleep(100);
+  const frames = rec; rec = null;
+  status(`Encoding ${name}…`);
+  await save(await encode(frames), `${name}.gif`);
+  gameClock = false;
+  status('Done.');
+  return frames.length;
+};
