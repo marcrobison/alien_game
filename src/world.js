@@ -745,12 +745,28 @@ export class World {
     return hit;
   }
 
-  groundY(x, z, y) {
+  // the highest surface under (x, z) that something at height y can stand on. m widens each roof
+  // by that much, so a body whose middle hangs just past the edge still has its feet on it.
+  groundY(x, z, y, m = 0) {
     let g = 0;
     for (const b of this.buildings) {
-      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ && y >= b.h - 1.2 && b.h > g) g = b.h;
+      if (x >= b.minX - m && x <= b.maxX + m && z >= b.minZ - m && z <= b.maxZ + m && y >= b.h - 1.2 && b.h > g) g = b.h;
     }
     return g;
+  }
+
+  // Which way the surface faces at a point raycast() found on it: up for the street and roofs,
+  // otherwise out of the building's side. b: the building (null for the street).
+  surfaceNormal(p, out = new V3()) {
+    const e = 0.05;
+    for (const b of this.buildings) {
+      if (b.small || p.x < b.minX - e || p.x > b.maxX + e || p.z < b.minZ - e || p.z > b.maxZ + e || p.y > b.h + e) continue;
+      const f = [[Math.abs(p.x - b.minX), -1, 0, 0], [Math.abs(p.x - b.maxX), 1, 0, 0], [Math.abs(p.z - b.minZ), 0, 0, -1], [Math.abs(p.z - b.maxZ), 0, 0, 1], [Math.abs(p.y - b.h), 0, 1, 0]];
+      let best = f[0];
+      for (const q of f) if (q[0] < best[0]) best = q;
+      return { n: out.set(best[1], best[2], best[3]), b };
+    }
+    return { n: out.set(0, 1, 0), b: null };
   }
 
   pointInBuilding(p) {

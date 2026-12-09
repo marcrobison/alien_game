@@ -679,6 +679,8 @@ export class Ultimate {
     P.dropHeld(true);
     if (P.vortex) P.endVortex();
     P.dash = null; P.raying = false; P.rayMesh.visible = false; P.prism = false; P.flying = false; P.wallRun = null; P.spinout = 0;
+    P.cling = null; P.plunge = false; P.leaping = false; P.leapAim = false; P.skyhook = null; P.hideLeap();
+    G.skycut?.finish();
     P.stopLoops();
     P.speed = 0; P.vel.set(0, 0, 0);
     P.pos.y = G.world.groundY(P.pos.x, P.pos.z, P.pos.y + 0.5);

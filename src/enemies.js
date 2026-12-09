@@ -606,8 +606,10 @@ export class Enemies {
 
       // ---------- physics
       if (!e.grabbed && e.lifted <= 0) {
+        const py = e.pos.y;
         e.pos.addScaledVector(e.kv, dt);
-        const gy = W.groundY(e.pos.x, e.pos.z, e.pos.y);
+        // (from where it was before this step, so a fast fall onto a roof lands on it)
+        const gy = W.groundY(e.pos.x, e.pos.z, Math.max(py, e.pos.y));
         if (e.flying && !e.thrown && e.hp > 0) {
           e.kv.multiplyScalar(Math.exp(-3 * dt));
           if (e.fallDmg) e.fallDmg = false;

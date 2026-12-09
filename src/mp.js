@@ -19,7 +19,7 @@ import { G } from './state.js';
 import { Net } from './net.js';
 import { Input } from './input.js';
 import { BUILDERS } from './models.js';
-import { FORMS, gripTree } from './player.js';
+import { FORMS, gripTree, skyPose, layPose } from './player.js';
 import { Ribbon } from './effects.js';
 import { V3, clamp, wrapAngle, dirFromYaw } from './util.js';
 
@@ -280,9 +280,15 @@ class Remote {
     G.ult.spectate(this, dt);
     if (!this.seen) return;
     this.age += dt;
-    const want = _v.copy(this.np).addScaledVector(this.nv, Math.min(this.age, 0.15));
-    if (this.pos.distanceToSquared(want) > 100) this.pos.copy(want);
-    else this.pos.lerp(want, 1 - Math.exp(-dt * 16));
+    // In this player's Quadbrute's fists (Player.skyhookPose puts him there), or just slammed down
+    // by it (held where it put him until his own updates catch up): not where his machine says.
+    if (this.carried && G.me.skyhook?.e !== this.rival) this.carried = false; // (the Skyhook was cut short)
+    if (this.pinT > 0) this.pinT -= dt;
+    if (!this.carried && !(this.pinT > 0)) {
+      const want = _v.copy(this.np).addScaledVector(this.nv, Math.min(this.age, 0.15));
+      if (this.pos.distanceToSquared(want) > 100) this.pos.copy(want);
+      else this.pos.lerp(want, 1 - Math.exp(-dt * 16));
+    }
     this.facing += wrapAngle(this.nFacing - this.facing) * (1 - Math.exp(-dt * 16));
     const st = this.st;
     st.t = (st.t || 0) + dt;
@@ -292,8 +298,11 @@ class Remote {
     this.flash -= dt;
     if (!this.down) {
       m.anim(st, dt);
-      m.root.position.copy(this.pos);
-      m.root.rotation.y = this.facing;
+      if (this.carried) { m.root.position.copy(this.carry.root); m.root.quaternion.copy(this.carry.q); }
+      // (slammed flat by one: lay; until his own updates say so, flat as soon as he's put down)
+      else if (st.lay || this.pinT > 0) layPose(m, this.pos, this.facing, this.pinT > 0 ? Math.max(st.lay || 0, 1) : st.lay);
+      // (a Quadbrute mid-Skyhook flips or spins: hkP, hkY)
+      else skyPose(m, this.pos, this.height, st.hkP || 0, this.facing + (st.hkY || 0), st.hkR || 0);
     }
     // held things follow his hands
     const W = G.world;
@@ -465,6 +474,17 @@ export class Multiplayer {
     if (o.knock?.isVector3) h.k.add(o.knock);
     if (!o.silent) { G.combo?.hit(); r.flash = 0.12; }
   }
+  // versus: this player's Quadbrute caught a rival in the air (Player.skyhookGrab); his machine
+  // drops him out of the sky
+  yank(pid, from) {
+    if (this.coop || this.mute || this.ghost) return;
+    this.send(pid, { k: 'yank', p: [r2(from.x), r2(from.y), r2(from.z)] });
+  }
+  // ...and landed with him: his machine drives him into the street at p
+  hookSlam(pid, p) {
+    if (this.coop || this.mute || this.ghost) return;
+    this.send(pid, { k: 'hookslam', p: [r2(p.x), r2(p.y), r2(p.z)] });
+  }
   // guest -> host: what the guest did to a robot with its hands (Enemies.grab/release/throw/pile/tie)
   op(kind, e, arg) {
     if (!this.guest || this.mute || e.id == null) return;
@@ -610,6 +630,8 @@ export class Multiplayer {
         case 'op': if (this.coop && this.host) this.as(this.efx, () => this.hostOp(from, d)); break;
         case 'hurt': this.takeHurt(from, d); break;
         case 'launch': if (!G.me.down) { G.me.vel.y = Math.max(G.me.vel.y, +d.vy || 0); G.me.onGround = false; } break;
+        case 'yank': if (!this.coop && r) G.me.yanked(from); break;
+        case 'hookslam': if (!this.coop && Array.isArray(d.p) && d.p.length === 3) G.me.slammed(d.p.map((n) => +n || 0)); break;
         case 'orb': G.enemies.takeOrb(d.id); break;
         case 'ultgo': if (r) G.hud.toast(`${r.name} unleashed ${String(d.n).slice(0, 24)}!`, 2.2); break;
         case 'say': if (d.fn === 'banner' || d.fn === 'toast') G.hud[d.fn](...(d.a || [])); break;
@@ -692,6 +714,8 @@ export class Multiplayer {
       P.dropHeld(true);
       if (P.vortex) P.endVortex();
       P.dash = null; P.raying = false; P.rayMesh.visible = false; P.prism = false; P.flying = false;
+      P.wallRun = null; P.cling = null; P.plunge = false; P.leaping = false; P.leapAim = false; P.skyhook = null; P.hideLeap();
+      P.carried = null; P.dazed = 0; G.skycut.finish();
       P.stopLoops();
       P.down = true; P.hp = 0;
       P.model.root.visible = false;
