@@ -63,6 +63,12 @@ export class World {
     this.zones = [];       // puddles / oil
     this.raining = false;
     this.build();
+    // network names for the things players pick up, throw and wreck (the city is built from a
+    // fixed seed, so these line up on every machine in a multiplayer game)
+    this.treeById = new Map();
+    this.trees.forEach((t, i) => { if (t.parts) { t.id = i; t.netRef = ['T', i]; this.treeById.set(i, t); } });
+    this.cars.forEach((c, i) => { c.netRef = ['C', i]; });
+    this.barriers.forEach((b, i) => { b.netRef = ['B', i]; });
   }
 
   // ------------------------------------------------------------------ build
@@ -739,12 +745,28 @@ export class World {
     return hit;
   }
 
-  groundY(x, z, y) {
+  // the highest surface under (x, z) that something at height y can stand on. m widens each roof
+  // by that much, so a body whose middle hangs just past the edge still has its feet on it.
+  groundY(x, z, y, m = 0) {
     let g = 0;
     for (const b of this.buildings) {
-      if (x >= b.minX && x <= b.maxX && z >= b.minZ && z <= b.maxZ && y >= b.h - 1.2 && b.h > g) g = b.h;
+      if (x >= b.minX - m && x <= b.maxX + m && z >= b.minZ - m && z <= b.maxZ + m && y >= b.h - 1.2 && b.h > g) g = b.h;
     }
     return g;
+  }
+
+  // Which way the surface faces at a point raycast() found on it: up for the street and roofs,
+  // otherwise out of the building's side. b: the building (null for the street).
+  surfaceNormal(p, out = new V3()) {
+    const e = 0.05;
+    for (const b of this.buildings) {
+      if (b.small || p.x < b.minX - e || p.x > b.maxX + e || p.z < b.minZ - e || p.z > b.maxZ + e || p.y > b.h + e) continue;
+      const f = [[Math.abs(p.x - b.minX), -1, 0, 0], [Math.abs(p.x - b.maxX), 1, 0, 0], [Math.abs(p.z - b.minZ), 0, 0, -1], [Math.abs(p.z - b.maxZ), 0, 0, 1], [Math.abs(p.y - b.h), 0, 1, 0]];
+      let best = f[0];
+      for (const q of f) if (q[0] < best[0]) best = q;
+      return { n: out.set(best[1], best[2], best[3]), b };
+    }
+    return { n: out.set(0, 1, 0), b: null };
   }
 
   pointInBuilding(p) {
@@ -866,6 +888,24 @@ export class World {
   }
 
   // Radial blast (thunderclap): papers fly outward, grass flattens away from centre.
+  // a burst of heat (Supernova): puddles flash to steam, oil slicks catch fire, bursting
+  // hydrants are boiled dry
+  evaporate(g, r) {
+    for (const z of this.zones) {
+      if (z.type !== 'puddle' || Math.hypot(z.x - g.x, z.z - g.z) > r) continue;
+      z.life = 0; z.decal.life = Math.min(z.decal.life, 0.6);
+      G.fx.steam(new V3(z.x, 0.3, z.z), 6);
+    }
+    for (const z of this.zones) {
+      if (z.type !== 'oil' || z.life <= 0 || Math.hypot(z.x - g.x, z.z - g.z) > r) continue;
+      z.life = 0; z.decal.life = Math.min(z.decal.life, 0.6);
+      this.addFire(new V3(z.x, 0.2, z.z), 1, Math.max(1.4, z.r || 1.6), null).burnOut = rand(7, 10);
+    }
+    for (const h of this.hydrants) {
+      if (h.burst > 0 && Math.hypot(h.pos.x - g.x, h.pos.z - g.z) < r) { h.burst = 0; G.fx.steam(new V3(h.pos.x, 1, h.pos.z), 10); }
+    }
+  }
+
   blast(c, r, strength) {
     const P = this.papers;
     for (let i = 0; i < P.N; i++) {

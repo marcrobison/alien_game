@@ -1,0 +1,5 @@
+{
+  "_how": "Put an audio file (mp3, ogg, wav) in this folder and name it below to play it instead of the game's generated sound. Leave a name empty to keep the generated one. skyFanfare plays on Quadbrute's Skyhook catch (and runs through the slam), skySlam on its slam.",
+  "skyFanfare": "skyhook.mp3",
+  "skySlam": ""
+}
