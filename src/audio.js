@@ -257,6 +257,29 @@ export const Sfx = {
         for (let i = 0; i < 4; i++) T(1400 + Math.random() * 600, { f2: 2300 + Math.random() * 500, dur: 0.35, vol: 0.025, delay: 0.25 + Math.random() * 1.2 }); // (whistles)
         break;
       }
+      // Shardjaw's Spire Launch: the street splitting and the spike screaming up out of it; at the
+      // top a glassy chord swelling over a drone as the ring of shards closes in; on the landing a
+      // shattering boom and a cascade of falling glass
+      case 'spireRise':
+        N({ f: 280, dur: 0.6, vol: 0.6 }); T(62, { f2: 28, dur: 0.55, vol: 0.45 });
+        T(320, { type: 'triangle', f2: 2600, dur: 0.42, vol: 0.09 }); T(480, { type: 'sawtooth', f2: 3800, dur: 0.38, vol: 0.025 });
+        N({ type: 'bandpass', f: 900, f2: 5200, dur: 0.4, vol: 0.22, q: 2 });
+        N({ type: 'highpass', f: 3600, dur: 0.3, vol: 0.18, delay: 0.08 });
+        break;
+      case 'spireRing': {
+        const E5 = 659.3, G5 = 784, B5 = 987.8, E6 = 1318.5, G6 = 1568;
+        [E5, G5, B5, E6, G6].forEach((f, i) => { T(f, { type: 'triangle', dur: 1.8, vol: 0.05, delay: i * 0.06, attack: 0.04 }); T(f * 2.01, { dur: 1.2, vol: 0.015, delay: i * 0.06 }); });
+        T(82.4, { type: 'sawtooth', f2: 77.8, dur: 2.0, vol: 0.09, attack: 0.25 }); T(123.5, { type: 'square', dur: 1.8, vol: 0.025, attack: 0.3 }); // (the drone)
+        T(70, { f2: 50, dur: 0.5, vol: 0.32 }); // (timpani)
+        N({ type: 'bandpass', f: 2500, f2: 7000, dur: 1.4, vol: 0.12, q: 3, attack: 0.9 }); // (the shards closing in)
+        break;
+      }
+      case 'spireSlam':
+        N({ f: 900, f2: 60, dur: 1.2, vol: 0.7 }); T(68, { f2: 22, dur: 1.0, vol: 0.55 });
+        N({ type: 'highpass', f: 2800, dur: 0.9, vol: 0.32 });
+        for (let i = 0; i < 10; i++) T(2200 + Math.random() * 2600, { type: 'triangle', f2: 1400 + Math.random() * 800, dur: 0.2, vol: 0.035, delay: 0.04 + i * 0.05 + Math.random() * 0.03 });
+        [329.6, 493.9, 659.3, 784].forEach((f) => T(f, { type: 'triangle', dur: 1.5, vol: 0.045, delay: 0.12 }));
+        break;
       case 'bossRoar': T(55, { type: 'sawtooth', f2: 40, dur: 1.4, vol: 0.18, attack: 0.1 }); T(110, { type: 'square', f2: 70, dur: 1.2, vol: 0.06 }); N({ f: 300, f2: 120, dur: 1.4, vol: 0.4, attack: 0.1 }); [392, 523, 659].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.08, delay: 0.2 + i * 0.1 })); break;
     }
   },

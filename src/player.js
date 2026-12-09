@@ -19,15 +19,17 @@ const ABILITIES = {
   cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE (hold)', name: 'Charged Leap', id: 'leap' }, { key: 'WASD (on a wall)', name: 'Climb', id: 'climb' }, { key: 'LEAP INTO', name: 'Skyhook', id: 'skyhook' }, { key: 'SHIFT (air)', name: 'Plunge', id: 'plunge' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Vortex', id: 'vortex' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
-  shard: [{ key: 'LMB', name: 'Shard Volley', id: 'shard' }, { key: 'RMB', name: 'Crystal Wall', id: 'wall' }, { key: 'E', name: 'Crystal Cage', id: 'cage' }, { key: 'F', name: 'Crystal Hammer', id: 'hammer' }, { key: 'SHIFT (hold)', name: 'Prism Stance', id: 'prism' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
+  shard: [{ key: 'LMB', name: 'Shard Volley', id: 'shard' }, { key: 'RMB', name: 'Crystal Wall', id: 'wall' }, { key: 'E', name: 'Crystal Cage', id: 'cage' }, { key: 'F', name: 'Crystal Hammer', id: 'hammer' }, { key: 'SHIFT (hold)', name: 'Prism Stance', id: 'prism' }, { key: 'C (hold)', name: 'Spire Launch', id: 'spire' }, { key: 'V / WHEEL', name: 'Gun / Sword Mode', id: 'mode' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
 };
-const CDMAX = { skyhook: 4, fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2 };
+// Shardjaw in sword mode: LMB swings the gem sword instead of firing shards
+const SWORD_ABILITIES = ABILITIES.shard.map((a) => a.id === 'shard' ? { key: 'LMB', name: 'Gem Sword Combo', id: 'sword' } : a);
+const CDMAX = { sword: 0.4, skyhook: 4, fire: 0.3, flare: 7, punch: 0.36, clap: 5, grab: 0.4, strike: 0.45, tie: 4, shard: 0.42, wall: 4, cage: 6, hammer: 2.2, spire: 9 };
 
 const GRAV = 30;
 // Basic-attack chains: attack again within CHAIN_GAP seconds of the last one to advance the
 // chain; its last step is the form's finisher. CHAIN[form] = [steps, finisher name].
 const CHAIN_GAP = 0.9;
-const CHAIN = { boy: [3, 'UPPERCUT'], cinder: [4, 'METEOR'], quad: [4, 'QUAD SLAM'], velo: [3, 'RAZOR FLURRY'], shard: [3, 'SHARD STORM'], pound: [4, 'PILEDRIVER'], swing: [3, 'TIMBER!'] };
+const CHAIN = { boy: [3, 'UPPERCUT'], cinder: [4, 'METEOR'], quad: [4, 'QUAD SLAM'], velo: [3, 'RAZOR FLURRY'], shard: [3, 'SHARD STORM'], sword: [3, 'GEM CLEAVER'], pound: [4, 'PILEDRIVER'], swing: [3, 'TIMBER!'] };
 const _v = new V3(), _v2 = new V3(), _v3 = new V3(), UP = new V3(0, 1, 0);
 const ss01 = (a, b, t) => { const x = clamp((t - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); };
 // distance from p to a building's footprint, on the ground plane (0 inside it)
@@ -117,6 +119,19 @@ export function layPose(m, pos, yaw, a) {
 }
 const DAZE = 1.3; // (seconds flat on his back after a Skyhook slam)
 
+// Shardjaw's Spire Launch: a spike out of the street under a target (a robot on the ground or a
+// rival) throws it up at vy (about 12 m up); at the top a ring of shards fires in on it; then the
+// fall. range: how far off he can raise one. hang: seconds held at the top (robots: in single
+// player the cutscene's slow motion does the hanging; co-op and rivals hang long enough for a
+// Quadbrute to Skyhook them). perM/max: a rival's fall damage (Player.throwUp).
+const SPIRE = { range: 32, vy: 27, h: 13, spike: 15, ring: 8, ringR: 5.5, ringV: 26, shard: 6, slam: 40,
+  hangSolo: 0.25, hangCoop: 1.3, hangRival: 1.4, perM: 3, max: 45 };
+// what the cutscene is framed on: the robot or rival he threw up (see SkyhookCut o.subject)
+function spireSubject(e, facing) {
+  return { pos: e.pos, facing, get radius() { return e.radius; }, get height() { return e.height || 1.6; },
+    center: (out = new V3()) => G.enemies.center(e, out) };
+}
+
 // A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
 // through the upper-left one, so wherever the animation puts his hands (resting over the
 // shoulder, winding up, slamming down) the tree goes with them. Used for other players'
@@ -144,15 +159,16 @@ export class Crystals {
       transmission: 0.9, thickness: 1.6, ior: 1.58, attenuationColor: new THREE.Color(0x0f8a3e), attenuationDistance: 1.1,
       specularIntensity: 1, clearcoat: 1, clearcoatRoughness: 0.02, flatShading: true, envMap: G.envMap, envMapIntensity: 1.8 });
   }
-  pillar(x, z, { w = 0.9, h = 3.4, life = 14, hp = 70, solid = true, tilt = null, delay = 0, cage = null } = {}) {
+  // y: what it grows from (a roof; non-solid ones only, the solid ones' tests assume the street)
+  pillar(x, z, { w = 0.9, h = 3.4, life = 14, hp = 70, solid = true, tilt = null, delay = 0, cage = null, y = 0 } = {}) {
     const m = new THREE.Mesh(this.geo, this.mat);
-    m.position.set(x, 0, z);
+    m.position.set(x, y, z);
     m.rotation.y = rand(0, 6.28);
     if (tilt) { m.rotation.x = tilt.x; m.rotation.z = tilt.z; }
     m.scale.set(w, 0.001, w);
     m.castShadow = true;
     this.scene.add(m);
-    const c = { mesh: m, x, z, r: w * 0.95, h, w, hp, life, grow: -delay, solid, kind: 'crystal', cage };
+    const c = { mesh: m, x, z, r: w * 0.95, h, w, hp, life, grow: -delay, solid, kind: 'crystal', cage, baseY: y };
     this.list.push(c);
     return c;
   }
@@ -184,6 +200,22 @@ export class Crystals {
     for (let k = 0; k < n; k++) {
       const a = rand(0, 6.28), r = rand(0.3, radius);
       this.pillar(center.x + Math.cos(a) * r, center.z + Math.sin(a) * r, { w: rand(0.3, 0.55), h: rand(1, 2.2), life: 1.3, solid: false, hp: 999, tilt: { x: rand(-0.4, 0.4), z: rand(-0.4, 0.4) } });
+    }
+  }
+  // Spire Launch: a giant spike erupting out of the ground at p, a crown of smaller ones round its
+  // foot, and a crack racing to it from `from` (not recorded itself: each pillar is, for replay)
+  spire(p, from, h = SPIRE.h) {
+    const dx = p.x - from.x, dz = p.z - from.z, n = Math.min(14, Math.floor(Math.hypot(dx, dz) / 2));
+    for (let k = 1; k < n; k++) {
+      const u = k / n, x = from.x + dx * u, z = from.z + dz * u;
+      this.pillar(x, z, { w: rand(0.22, 0.38), h: rand(0.6, 1.4), life: 0.9 + u * 0.4, hp: 999, solid: false, delay: u * 0.12,
+        y: G.world.groundY(x, z, Math.max(from.y, p.y) + 1), tilt: { x: rand(-0.35, 0.35), z: rand(-0.35, 0.35) } });
+    }
+    this.pillar(p.x, p.z, { w: 1.5, h, life: 2.6, hp: 999, solid: false, y: p.y, tilt: { x: rand(-0.06, 0.06), z: rand(-0.06, 0.06) } });
+    for (let k = 0; k < 7; k++) {
+      const a = (k / 7) * Math.PI * 2 + rand(-0.3, 0.3), r = rand(1.4, 2.4);
+      this.pillar(p.x + Math.cos(a) * r, p.z + Math.sin(a) * r, { w: rand(0.4, 0.65), h: rand(1.6, 3.2), life: 2.2, hp: 999, solid: false, y: p.y,
+        delay: rand(0, 0.08), tilt: { x: Math.sin(a) * 0.45, z: -Math.cos(a) * 0.45 } });
     }
   }
   colliders() { return this.list.filter((c) => c.solid && c.grow > 0.3 && c.hp > 0); }
@@ -289,6 +321,9 @@ export class Player {
     this.flying = false; this.combo = 0; this.throwHand = 0; this.heatTick = 0; this.meltDecal = null; this.stepTick = 0; this.skidT = 0;
     this.cling = null; this.clingCd = 0; this.plunge = false; this.leapAim = false; this.leapCharge = 0;
     this.skyhook = null; this.leapExact = false;
+    if (this.spireAim) G.hud?.setHook(null);
+    this.spire = null; this.spireAim = false;
+    this.sword = false; this.swordHit = null; this.st.sword = 0;
     if (this.arc) this.hideLeap();
     this.st.atk = null; this.st.holding = null; this.st.soak = 0; this.st.cracks = 0; this.st.crestBroken = 0; this.st.prism = false;
     this.st.cling = 0; this.st.plunge = 0;
@@ -599,6 +634,7 @@ export class Player {
     if (G.ult.active) return; // the ultimate's cutscene takes over from here
     if (canAct) this.abilities(dt);
     else { this.raying = false; this.rayMesh.visible = false; this.prism = false; }
+    this.spireTick(dt, canAct); // (Spire Launch, either end of it: before gravity, for the hang)
 
     // ---- jump / flight / walls (boy's jump is handled here too)
     const wasCling = !!this.cling;
@@ -677,6 +713,7 @@ export class Player {
     st.cling = this.cling ? 1 : 0; st.plunge = this.plunge ? 1 : 0;
     st.flying = this.flying;
     st.soak = this.soak; st.cracks = this.cracks; st.crestBroken = this.crestBroken; st.prism = this.prism;
+    st.sword = this.form === 'shard' && this.sword ? 1 : 0;
     st.flare = this.flare ?? 0.2;
     st.sink = this.form === 'shard' && zone.grass && this.onGround ? 0.1 : 0;
     m.anim(st, dt);
@@ -689,7 +726,8 @@ export class Player {
       // knocked flat almost at once, then picking himself up over the last moment
       st.lay = Math.min(ss01(0, 0.08, DAZE - this.dazed), ss01(0, 0.4, this.dazed));
       layPose(m, this.pos, this.facing, st.lay);
-    } else {
+    } else if (this.lofted) this.loftPose(m);
+    else {
       if (m.root.rotation.x || m.root.rotation.z) { m.root.rotation.x = 0; m.root.rotation.z = 0; }
       if (st.hkP || st.hkY || st.hkR || st.lay) st.hkP = st.hkY = st.hkR = st.lay = 0;
     }
@@ -714,7 +752,7 @@ export class Player {
     const cdf = {}, act = {};
     for (const k in CDMAX) cdf[k] = this.cd[k] > 0 ? this.cd[k] / CDMAX[k] : 0;
     act.ray = this.raying; act.fly = this.flying; act.vortex = !!this.vortex; act.prism = this.prism; act.grab = !!this.held; act.sprint = this.form === 'boy' && Input.down('ShiftLeft');
-    act.leap = !!this.cling; act.plunge = this.plunge;
+    act.leap = !!this.cling; act.plunge = this.plunge; act.mode = this.form === 'shard' && this.sword;
     G.hud.updateAbilities(cdf, act);
     G.hud.setStatus(this.statusText());
   }
@@ -723,7 +761,9 @@ export class Player {
     switch (this.form) {
       case 'cinder': return this.soak > 0.05 ? `<span style="color:#7fc4ff">SOAKED ${Math.round(this.soak * 100)}%</span> — glow dimming, moving stiffly` : (this.flare > 0.7 ? 'Flaring up!' : '');
       case 'velo': return `SPEED ${Math.round(this.speed * 3.6)} km/h${this.spinout > 0 ? ' — <span style="color:#ff6a6a">SPINNING OUT</span>' : ''}${G.projTimeScale < 0.6 ? ' — bullets hang in the air' : ''}`;
-      case 'shard': return this.cracks > 0.05 ? `<span style="color:#d8fff0">CRACKS ${Math.round(this.cracks * 100)}%</span>${this.prism ? ' — PRISM STANCE' : ''}` : (this.prism ? 'PRISM STANCE — lasers will be redirected' : '');
+      case 'shard': if (this.spireAim) return this._spireT ? 'SPIRE LAUNCH — release C to throw it to the sky' : 'SPIRE LAUNCH — look at a robot or rival on the ground in front of him';
+        return `<span style="color:#7affb0">${this.sword ? 'SWORD MODE' : 'SHOOTING MODE'}</span> (V / wheel)` +
+          (this.cracks > 0.05 ? ` — <span style="color:#d8fff0">CRACKS ${Math.round(this.cracks * 100)}%</span>${this.prism ? ' — PRISM STANCE' : ''}` : (this.prism ? ' — PRISM STANCE, lasers will be redirected' : ''));
       case 'quad': {
         if (this.leapAim) return this._leapInfo || '';
         if (this.cling) return 'On the wall — W/S climb · A/D shimmy · hold SPACE to charge a leap anywhere you look, release to jump · SHIFT let go';
@@ -1435,6 +1475,260 @@ export class Player {
     G.hud.flash('#ffffff', 0.4, 0.3);
   }
 
+  // ------------------------------------------------------------------ Shardjaw's Spire Launch
+  // A crystal spike erupts under a robot or rival in front of him and throws it high into the air
+  // (spireLaunch). At the top, the main event as a cutscene (the Skyhook's, framed on what he threw
+  // up): time all but stops while a ring of shards fires in on it (spireCut), then the fall and a
+  // burst of crystal where it lands (spireSlam). A robot is thrown here (Enemies.launch; in co-op
+  // by the host); a rival by his own machine ('throw', then 'spire': Player.throwUp, spireLofted),
+  // which hangs him at the top, plays his own cutscene and deals his fall damage. Either can be
+  // Skyhooked out of the air on the way.
+
+  // the one he'd throw: under the crosshair, else the nearest to it in front of him
+  spireTarget() {
+    const E = G.enemies, W = G.world, a = this.aim, fd = this.aimFlat();
+    const ok = (e) => !e.dead && !e.grabbed && !e.launched && (e.rival != null || (!e.boss && !e.flying)) &&
+      e.pos.distanceTo(this.pos) < SPIRE.range && (e.pos.x - this.pos.x) * fd.x + (e.pos.z - this.pos.z) * fd.z > 0 &&
+      e.pos.y - W.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5) < 3; // (on the ground, or near it)
+    if (a.target && ok(a.target)) return a.target;
+    let best = null, ba = 0.3;
+    const c = new V3(), c2 = new V3();
+    for (const e of E.list) {
+      if (!ok(e)) continue;
+      E.center(e, c).sub(a.origin);
+      const d = c.length();
+      if (d < 1) continue;
+      const ang = Math.acos(clamp(c.dot(a.dir) / d, -1, 1));
+      if (ang < ba && !W.lineBlocked(a.origin, E.center(e, c2))) { ba = ang; best = e; }
+    }
+    return best;
+  }
+
+  spireLaunch(e) {
+    const E = G.enemies, W = G.world, rival = e.rival != null;
+    this.cool('spire');
+    this.startAtk('spire', 0.7);
+    const yaw = Math.atan2(e.pos.x - this.pos.x, e.pos.z - this.pos.z);
+    this.facing = yaw;
+    const base = new V3(e.pos.x, W.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5), e.pos.z);
+    G.crystals.spire(base, this.pos);
+    G.fx.decal('crater', base.x, base.z, 3.5, 30, undefined, 1, { y: base.y });
+    G.fx.dust(base.clone().setY(base.y + 0.2), 16, 2.2, 0x6d8a70);
+    G.fx.ring(base.clone().setY(base.y + 0.2), 0x7affb0, 0.5, 6, 0.45, { intensity: 1.4 });
+    G.fx.emit('add', base.clone().setY(base.y + 2), { count: 40, color: 0x5affa0, spread: 7, up: 10, life: [0.3, 0.7], size: [0.1, 0.22], intensity: 2.5, drag: 1 });
+    G.fx.light(base.clone().setY(base.y + 3), 0x39ff7a, 50, 22, 0.5);
+    W.smash(base, 2);
+    G.fx.shake(0.6);
+    G.hud.flash('#7affb0', 0.25, 0.2);
+    G.audio.play('spireRise'); G.audio.play('crystal');
+    E.aoe(base.clone().setY(base.y + 1), 2.8, 10, { exclude: e, knock: 9, up: 6 }); // (anyone else at its foot)
+    E.damage(e, SPIRE.spike, { stun: 1 });
+    if (e.dead) return; // (the spike alone finished it)
+    if (rival) {
+      G.mp?.throwRival(e.rival, SPIRE.vy, { perM: SPIRE.perM, max: SPIRE.max, name: 'Spire Launch' });
+      G.mp?.spire(e.rival, SPIRE.hangRival);
+    } else E.launch(e, SPIRE.vy, G.mp?.coop ? SPIRE.hangCoop : SPIRE.hangSolo);
+    this.spire = { e, rival, yaw, g0: base.y, phase: 'rise', t: 0, ct: 0, cards: null, stolen: false };
+  }
+
+  // every frame (before gravity): the aim, the cutscene's colours, and the move from either end
+  spireTick(dt, canAct) {
+    if (this.spireAim && (!canAct || this.form !== 'shard')) { this.spireAim = false; G.hud.setHook(null); }
+    // (the cutscene's title card goes crystal green for this move)
+    const green = G.skycut.active && !!G.skycut.cards?.spire;
+    if (green !== !!this._spireCss) { this._spireCss = green; G.skycut.el.root.classList.toggle('spire', green); }
+    if (this.lofted) this.loftTick(dt);
+    const S = this.spire;
+    if (!S) return;
+    S.t += dt;
+    const e = S.e, r = S.rival ? G.mp?.remotes.get(e.rival) : null;
+    const gone = e.dead || (S.rival && (!r || r.down));
+    if (S.phase === 'rise') {
+      // up to the top, as this machine sees it (a rival's own machine throws him: a little later)
+      const vy = S.rival ? (r?.nv.y ?? 0) : e.net ? e.net.v.y : e.kv.y;
+      const up = e.pos.y - S.g0, late = S.t > SPIRE.vy / GRAV + 0.8;
+      if (gone || (late && up < 2)) { this.spire = null; return; } // (it never left the ground)
+      if ((S.t > 0.2 && vy <= 1.5 && up > 3) || late) this.spireCut(S);
+      return;
+    }
+    S.ct += dt;
+    if (!G.skycut.active || G.skycut.cards !== S.cards) { this.spire = null; return; } // (the shot was cut short)
+    if (gone) { this.spireSlam(S, true); return; }
+    if (e.grabbed) S.stolen = true; // (a teammate's Skyhook caught it)
+    const p = r ? r.np : e.pos;
+    if (S.ct > 0.1 && p.y - G.world.groundY(p.x, p.z, p.y + 0.5) < 0.4) this.spireSlam(S, false);
+  }
+
+  // At the top: the cutscene, and the ring of shards round it firing in all at once (in its slow
+  // motion they creep in over the hang)
+  spireCut(S) {
+    const e = S.e, E = G.enemies, rival = S.rival;
+    S.phase = 'cut'; S.ct = 0;
+    S.cards = { spire: true, catch: ['SPIRE LAUNCH!', rival ? 'Skewered into the sky' : 'Run through and thrown to the sky'],
+      slam: ['SHATTERFALL!', rival ? 'Down off the top of the spire' : 'Back to earth in pieces'] };
+    G.skycut.start(this, e, rival, { subject: spireSubject(e, S.yaw), cards: S.cards, sound: ['spireRing', 'spireSlam'], live: () => this.spire === S });
+    this.startAtk('spireUp', 0.9);
+    // (on edge to the shot: in the plane of his heading and straight up, wobbling across it)
+    const c = E.center(e, new V3()), f = dirFromYaw(S.yaw, new V3()), side = G.skycut.side;
+    for (let k = 0; k < SPIRE.ring; k++) {
+      const a = (k / SPIRE.ring) * TAU + 0.2;
+      const d = new V3().copy(f).multiplyScalar(Math.cos(a)).addScaledVector(UP, Math.sin(a)).addScaledVector(side, 0.35 * Math.sin(2 * a)).normalize();
+      const src = c.clone().addScaledVector(d, SPIRE.ringR);
+      G.proj.spawn('shard', src, d.multiplyScalar(-SPIRE.ringV), { owner: 'player', dmg: SPIRE.shard, life: 1.2, scale: 2.2 });
+      G.fx.emit('add', src, { count: 6, color: 0x7affb0, spread: 2, life: [0.2, 0.45], size: [0.08, 0.18], intensity: 2.5, drag: 2 });
+    }
+    G.fx.ring(c, 0x7affb0, 0.6, SPIRE.ringR, 0.5, { vertical: true, lookAt: c.clone().addScaledVector(side, 10), intensity: 1 });
+    G.fx.light(c, 0x39ff7a, 40, 20, 0.6);
+    G.fx.shake(0.5);
+    G.hud.flash('#d8ffe8', 0.3, 0.2);
+    G.audio.play('crystal');
+  }
+
+  // it came down (or was blown apart at the top: midair)
+  spireSlam(S, midair) {
+    const e = S.e, E = G.enemies, W = G.world, r = S.rival ? G.mp?.remotes.get(e.rival) : null;
+    this.spire = null;
+    if (midair) {
+      S.cards.slam = ['SHATTERED!', S.rival ? 'Knocked out at the top of the spire' : 'Blown apart at the top of the spire'];
+      G.skycut.slam(S.rival);
+      return;
+    }
+    if (S.stolen) S.cards.slam = ['SPIRE + SKYHOOK!', 'A tag-team off the top of the spire'];
+    // where it came down (a rival: where his own machine put him, held there on this screen a
+    // moment, as the Skyhook does, so the slow motion doesn't leave him hanging over the crater)
+    const p = (r ? r.np : e.pos).clone();
+    p.y = W.groundY(p.x, p.z, p.y + 0.5);
+    if (r) { r.pos.copy(p); r.pinT = 0.5; }
+    let after = null;
+    if (!S.stolen) {
+      G.crystals.spikes(p, 10, 3);
+      E.aoe(p.clone().setY(p.y + 1), 3.5, 20, { exclude: e, knock: 8, up: 5, stun: 0.5 });
+      // (a robot takes the blow as the shot hands back, like the Skyhook's)
+      if (!S.rival) after = () => { if (!e.dead) E.damage(e, SPIRE.slam, { stun: 1 }); };
+    }
+    G.skycut.slam(S.rival, after);
+    G.fx.decal('crater', p.x, p.z, 4, 35, undefined, 1, { y: p.y });
+    G.fx.ring(p.clone().setY(p.y + 0.3), 0x7affb0, 1, 10, 0.6, { intensity: 1.2 });
+    G.fx.ring(p.clone().setY(p.y + 0.3), 0xffffff, 0.5, 6, 0.4, { intensity: 0.8 });
+    G.fx.emit('norm', p.clone().setY(p.y + 0.5), { add: false, count: 26, color: 0x3fe08a, spread: 9, up: 8, life: [0.5, 1.1], size: [0.12, 0.28], grav: -24, drag: 0.3 });
+    G.fx.dust(p, 6, 2);
+    W.glassShatter(p, 10);
+    G.fx.shake(1.4);
+    G.hud.flash('#ffffff', 0.3, 0.22);
+    G.audio.play('shatter'); G.audio.play('land');
+  }
+
+  // The victim's end: a rival Shardjaw's Spire Launch threw this player up (by: its player's id;
+  // Player.throwUp, just before, launched him). At the top he hangs a moment, in a cutscene of his
+  // own (at full speed: its slow motion is the Shardjaw's), tumbling while the shards hit him.
+  spireLofted(by, hang) {
+    const r = G.mp?.remotes.get(by);
+    if (!this.thrown || this.down || this.carried || !r) return;
+    this.dropHeld(true);
+    this.raying = false; this.rayMesh.visible = false; this.prism = false;
+    this.stopLoops();
+    this.speed = 0; this.knockV.set(0, 0, 0);
+    this.lofted = { by, t: 0, hang, hang0: hang, top: false, cards: null, dir: Math.random() < 0.5 ? 1 : -1 };
+    G.fx.shake(0.6);
+    G.hud.flash('#7affb0', 0.4, 0.3);
+  }
+  loftTick(dt) {
+    const L = this.lofted;
+    L.t += dt;
+    // Skyhooked out of the air on the way: the Quadbrute's move now (its slam, not the fall)
+    if (this.carried) { this.lofted = null; this.thrown = null; return; }
+    if (!this.thrown || this.down) { // down (Player.thrownLand)
+      this.lofted = null;
+      if (L.cards && G.skycut.cards === L.cards) G.skycut.slam(true);
+      return;
+    }
+    if (!L.top && this.vel.y <= 0.5) {
+      L.top = true;
+      const r = G.mp?.remotes.get(L.by);
+      if (r && !(G.skycut.active && !G.skycut.victim)) {
+        L.cards = { spire: true, catch: ['SPIRE LAUNCHED!', `${r.name} threw you to the sky`], slam: ['SHATTERFALL!', 'Down off the top of the spire'] };
+        const facing = Math.atan2(this.pos.x - r.pos.x, this.pos.z - r.pos.z);
+        const subject = { pos: this.pos, facing, radius: this.radius, height: this.height, center: (out) => this.center(out) };
+        G.skycut.finish();
+        G.skycut.start(this, null, true, { victim: r, subject, cards: L.cards, sound: ['spireRing', 'spireSlam'], live: () => this.lofted === L });
+      }
+    }
+    // (hanging at the top: all but weightless)
+    if (L.top && L.hang > 0) { L.hang -= dt; this.vel.y += GRAV * 0.95 * dt; }
+  }
+  // one slow backflip with a full twist, over by the end of the hang (sent on: hkP, hkY)
+  loftPose(m) {
+    const L = this.lofted, f = ss01(0, SPIRE.vy / GRAV + L.hang0, L.t);
+    const pitch = -TAU * f, spin = L.dir * TAU * f;
+    this.st.hkP = pitch; this.st.hkY = spin; this.st.hkR = 0;
+    skyPose(m, this.pos, this.height, pitch, this.facing + spin, 0);
+  }
+
+  // ------------------------------------------------------------------ Shardjaw's gem sword
+  // Sword mode (V / mouse wheel): LMB swings a three-hit combo (sweep, backhand, overhead
+  // CLEAVER with knock-back). Blows go through Enemies.damage, so rivals in versus take them over
+  // the network (Multiplayer.hitRival); st.sword and the swing's st.atk ('sw1'..'sw3') are synced
+  // in the player state, so other players see the blade and the swings.
+  setSword(on) {
+    if (this.form !== 'shard' || on === this.sword) return;
+    this.sword = on;
+    this.swordHit = null;
+    G.hud.setAbilities(on ? SWORD_ABILITIES : ABILITIES.shard);
+    G.hud.toast(on ? 'SWORD MODE: LMB swings the gem sword.' : 'SHOOTING MODE: LMB fires shards.', 1);
+    G.audio.play('crystal');
+    G.fx.emit('add', this.center(), { count: 14, color: 0x7affb0, spread: 3, life: [0.2, 0.4], size: [0.06, 0.14], intensity: 2.5 });
+  }
+  swordSwing() {
+    const fin = this.chainStep('sword'), step = this.chainI;
+    this.cool('sword', fin ? 0.8 : 0.42);
+    this.startAtk('sw' + step, fin ? 0.65 : 0.42);
+    this.faceAim(99, 1);
+    this.swordHit = { t: fin ? 0.27 : 0.11, step };
+    // a step into the blow
+    const fd = this.facingDir(_v);
+    this.knockV.x += fd.x * (fin ? 7 : 4); this.knockV.z += fd.z * (fin ? 7 : 4);
+    G.audio.play('whoosh');
+  }
+  swordStrike(step) {
+    const E = G.enemies, fin = step === 3, fd = this.facingDir(new V3());
+    const reach = fin ? 4.3 : 3.5, dmg = [26, 30, 55][step - 1] || 26;
+    const mid = this.center(new V3());
+    // the crescent the blade cut: horizontal sweeps, a vertical chop for the finisher
+    const side = new V3(-fd.z, 0, fd.x);
+    let prev = null;
+    for (let i = 0; i <= 8; i++) {
+      const a = (i / 8 - 0.5) * 2 * (fin ? 1.1 : 1.35), p = mid.clone();
+      if (fin) p.addScaledVector(fd, Math.cos(a) * 2.6).y += Math.sin(a) * 2.6 + 0.4;
+      else { const s = (step === 2 ? -1 : 1) * Math.sin(a) * 2.8; p.addScaledVector(fd, Math.cos(a) * 2.8).addScaledVector(side, s).y -= 0.2; }
+      if (prev) G.fx.beam(prev, p, fin ? 0xd8fff0 : 0x7affb0, fin ? 0.24 : 0.16, 0.18);
+      prev = p;
+    }
+    let n = 0;
+    for (const e of E.list.slice()) {
+      if (e.dead) continue;
+      const dx = e.pos.x - this.pos.x, dz = e.pos.z - this.pos.z, d = Math.hypot(dx, dz);
+      if (d > reach + e.radius) continue;
+      if (d > e.radius + 0.8 && (dx * fd.x + dz * fd.z) / d < (fin ? 0.15 : 0.4)) continue; // (in front of him)
+      const c = E.center(e, new V3());
+      if (Math.abs(c.y - mid.y) > 3 + (e.height || 2) * 0.5) continue;
+      const k = new V3(dx, 0, dz); if (k.lengthSq() < 1e-4) k.copy(fd); k.normalize();
+      const o = fin ? { knock: k.multiplyScalar(26).setY(9), stun: 1.1 } : { knock: k.multiplyScalar(4).setY(1.5), stun: 0.3 };
+      E.damage(e, dmg, o);
+      G.fx.sparks(c, 0x7affb0, fin ? 22 : 10, fin ? 10 : 7);
+      G.fx.emit('add', c, { count: fin ? 16 : 6, color: 0xd8ffe8, spread: 5, life: [0.2, 0.5], size: [0.06, 0.14], intensity: 2.5 });
+      n++;
+    }
+    G.world.hitHydrants?.(mid.clone().addScaledVector(fd, 2), 1);
+    G.audio.play(n ? 'punch' : 'whoosh');
+    if (n) G.audio.play(fin ? 'shatter' : 'crystal');
+    if (fin) {
+      const c = this.pos.clone().addScaledVector(fd, 2.6);
+      G.fx.ring(c.clone().setY(this.pos.y + 0.3), 0x7affb0, 0.5, 5, 0.4, { intensity: 1.2 });
+      G.fx.dust(c, 8, 1.4, 0x6d8a70);
+      G.fx.shake(n ? 0.5 : 0.3);
+    } else if (n) G.fx.shake(0.15);
+  }
+
   // Quadbrute, in the air: drive straight down
   startPlunge() {
     this.plunge = true; this.leaping = true;
@@ -1892,7 +2186,11 @@ export class Player {
       // ============================================================ SHARDJAW
       case 'shard': {
         this.prism = Input.down('ShiftLeft') || Input.down('ShiftRight');
-        if (L && this.ready('shard') && !this.prism) {
+        // V or the mouse wheel: swap between shooting and the gem sword
+        if ((Input.hit('KeyV') || Input.wheel) && !this.spireAim) this.setSword(!this.sword);
+        if (this.sword && L && this.ready('sword') && !this.prism && !this.spireAim) this.swordSwing();
+        if (this.swordHit && (this.swordHit.t -= dt) <= 0) { const s = this.swordHit; this.swordHit = null; this.swordStrike(s.step); }
+        if (L && !this.sword && this.ready('shard') && !this.prism) {
           this.cool('shard');
           this.startAtk('shard', 0.3);
           this.faceAim(99, 1);
@@ -1946,6 +2244,23 @@ export class Player {
             G.fx.dust(c, 12, 1.4);
             G.fx.shake(0.5);
             G.audio.play('land'); G.audio.play('crystal');
+          }
+        }
+        // SPIRE LAUNCH: hold C to lock on (the reticle), release to throw it to the sky
+        if (Input.hit('KeyC')) {
+          if (this.ready('spire') && !this.spire) this.spireAim = true;
+          else G.hud.toast('Spire Launch is recharging.', 0.8);
+        }
+        if (this.spireAim) {
+          const t = this._spireT = this.spireTarget();
+          const at = t && this.screenOf(E.center(t, _v2));
+          G.hud.setHook(at, at ? 'lock spire' : null);
+          if (at) G.hud.el.hookLbl.textContent = 'SPIRE LAUNCH!';
+          if (!Input.down('KeyC')) { // (a tap locks and throws in one go)
+            this.spireAim = false;
+            G.hud.setHook(null);
+            if (t) this.spireLaunch(t);
+            else G.hud.toast('Spire Launch: no robot or rival on the ground in front of him.', 1.2);
           }
         }
         break;

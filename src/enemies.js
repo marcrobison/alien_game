@@ -444,6 +444,27 @@ export class Enemies {
     G.mp?.op('pile', e, pos);
   }
   tie(e) { e.tied = 6; e.stun = Math.max(e.stun, 6); G.mp?.op('tie', e); }
+  // SPIRE LAUNCH (Shardjaw): thrown straight up at vy, held hanging at the top for hang seconds,
+  // then dropped. e.launched until it lands, so a Quadbrute can Skyhook it on the way.
+  launch(e, vy, hang = 0) {
+    e.caged = null;
+    e.kv.set(0, vy, 0);
+    e.launched = { hang, top: false };
+    e.fallDmg = true;
+    e.stun = Math.max(e.stun, 2 * vy / 30 + hang + 0.6); // (no shooting from the air)
+    G.mp?.op('launch', e, [vy, hang]);
+  }
+  launchTick(e) {
+    const L = e.launched;
+    if (L === true) return; // (a co-op replica: the host's flag)
+    // caught on the way (a Skyhook): its fists have it now, and it doesn't fly on once let go
+    if (e.grabbed || e.flying) { e.launched = null; e.lifted = 0; e.kv.set(0, 0, 0); return; }
+    if (!L.top) {
+      if (e.kv.y > 0) return;
+      L.top = true;
+      if (L.hang > 0) { e.lifted = L.hang; e.kv.set(0, 0, 0); } // (lifted: physics off, a wobble)
+    } else if (e.lifted <= 0 && e.kv.y === 0 && e.pos.y <= G.world.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5) + 0.05) e.launched = null;
+  }
 
   vortexPull(c, r, dt, power) {
     if (G.mp?.guest) return; // the host pulls robots into a guest's vortex (from its player state)
@@ -605,6 +626,7 @@ export class Enemies {
       const disabled = e.stun > 0 || e.tied > 0 || e.caged || e.grabbed || e.thrown || e.lifted > 0;
 
       // ---------- physics
+      if (e.launched) this.launchTick(e);
       if (!e.grabbed && e.lifted <= 0) {
         const py = e.pos.y;
         e.pos.addScaledVector(e.kv, dt);
