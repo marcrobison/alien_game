@@ -517,6 +517,7 @@ export class Player {
     if (this.clingCd > 0) this.clingCd -= dt;
     if (this.grounded > 0) this.grounded -= dt; // (dragged out of the sky by a Quadbrute: no flying)
     if (this.dazed > 0) this.dazed -= dt;       // (...and slammed into the street: seeing stars)
+    if (this.thrown) this.thrown.peak = Math.max(this.thrown.peak, this.pos.y); // (thrown: how far he'll fall)
     this.lastHurt += dt;
     if (st.atk) { this.atkTime += dt; st.atkT = this.atkTime / this.atkDur; if (st.atkT >= 1) { st.atk = null; st.atkT = 0; } }
 
@@ -759,6 +760,7 @@ export class Player {
       if (imp > 12 || this.leaping && imp > LEAP.slam) this.onLand(imp);
     }
     if (this.skyhook) this.skyhookLand();
+    if (this.thrown && !this.carried) this.thrownLand(gy);
     this.pos.y = gy;
     this.vel.y = 0;
     this.onGround = true;
@@ -770,7 +772,7 @@ export class Player {
     const into = -(md.x * hit.nx + md.z * hit.nz);
     // a building's face (not its corner, and not a dumpster)
     const wall = hit.kind === 'building' && !hit.ref.small && (Math.abs(hit.nx) > 0.9 || Math.abs(hit.nz) > 0.9);
-    if (this.form === 'velo' && wall && this.speed > 22 && into > 0.55 && hit.ref.h > 3 && this.pos.y < hit.ref.h - 1 && !this.wallRun && Input.down('KeyW')) {
+    if (this.form === 'velo' && wall && !this.thrown && this.speed > 22 && into > 0.55 && hit.ref.h > 3 && this.pos.y < hit.ref.h - 1 && !this.wallRun && Input.down('KeyW')) {
       this.wallRun = { b: hit.ref, nx: Math.round(hit.nx), nz: Math.round(hit.nz) };
       this.moveYaw = Math.atan2(-this.wallRun.nx, -this.wallRun.nz);
       G.audio.play('whoosh');
@@ -779,7 +781,7 @@ export class Player {
       return;
     }
     if (this.wallRun) return;
-    if (this.form === 'quad' && wall && !this.onGround && hit.ref.h >= 6 && !this.skyhook) {
+    if (this.form === 'quad' && wall && !this.onGround && hit.ref.h >= 6 && !this.skyhook && !this.thrown) {
       const b = hit.ref, nx = Math.round(hit.nx), nz = Math.round(hit.nz);
       // hands can reach the roof: haul himself up onto it
       if (this.pos.y >= b.h - this.height * HANG) { this.mantle(b, nx, nz); return; }
@@ -1202,7 +1204,8 @@ export class Player {
   hookable(e) {
     if (e.dead || e.grabbed || (e.boss && e.rival == null)) return false;
     if (e.rival != null) return e.pos.y > G.world.groundY(e.pos.x, e.pos.z, e.pos.y + 0.5) + 1.2;
-    return !!e.flying;
+    // (e.launched: a ground robot thrown into the air by another alien's move, till it lands)
+    return !!e.flying || !!e.launched;
   }
   canSkyhook() { return this.form === 'quad' && !this.held && !this.skyhook && this.ready('skyhook'); }
   trySkyhook() {
@@ -1353,6 +1356,38 @@ export class Player {
     G.fx.shake(0.8);
     G.audio.play('punch'); G.audio.play('grab');
     G.hud.flash('#ffd27a', 0.5, 0.35);
+  }
+  // Thrown into the air by a rival's flair move (on this player's own machine: G.mp 'throw', or
+  // called directly): launched at vy up (0: just let go where he is), no flying or wall-grabbing
+  // until he lands, and the fall hurts — perM damage for each metre of drop past 3 m (from the
+  // highest he got), up to max — and leaves him flat on his back for a moment. by: who threw him
+  // (another player's id: credited with the knockout), name: what did it (for the toast).
+  throwUp(vy, o = {}) {
+    if (this.down || G.ult?.active) return;
+    if (this.cling) this.letGo();
+    this.wallRun = null; this.flying = false; this.dash = null; this.plunge = false; this.leaping = false;
+    if (this.leapAim) { this.leapAim = false; this.hideLeap(); }
+    if (this.vortex) this.endVortex();
+    this.vel.y = vy; this.onGround = false;
+    const t = this.thrown;
+    this.thrown = { by: o.by ?? null, peak: Math.max(this.pos.y, t?.peak ?? -Infinity), perM: o.perM ?? 4, max: o.max ?? 90, name: o.name || '' };
+    this.grounded = Math.max(this.grounded || 0, 30); // (until he lands: thrownLand)
+  }
+  thrownLand(gy) {
+    const t = this.thrown;
+    this.thrown = null;
+    this.grounded = 0.6;
+    const h = t.peak - gy, dmg = clamp((h - 3) * t.perM, 0, t.max);
+    if (dmg < 1) return;
+    if (t.by != null && G.mp) { G.mp.lastHitBy = t.by; G.mp.lastHitT = G.time; }
+    this.hurt(dmg, 'fall', { pvp: t.by != null });
+    this.dazed = DAZE * clamp(h / 15, 0.5, 1); this.grounded = Math.max(this.grounded, this.dazed);
+    G.fx.decal('crater', this.pos.x, this.pos.z, 2.5, 25, undefined, 1, { y: gy });
+    G.fx.dust(new V3(this.pos.x, gy + 0.2, this.pos.z), 10, 1.4);
+    G.fx.shake(Math.min(1.4, 0.4 + h / 25));
+    G.audio.play('land'); G.audio.play('punch');
+    G.hud.flash('#ffffff', 0.3, 0.25);
+    G.hud.toast(`${t.name ? t.name + ': ' : ''}a ${Math.round(h)} m fall · ${Math.round(dmg)} damage`, 1.6);
   }
   updateCarried(dt) {
     const c = this.carried, r = G.mp?.remotes.get(c.by);

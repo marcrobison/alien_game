@@ -61,6 +61,14 @@ export class SkyhookCut {
   // P: this player. e: what he caught, rival: whether it's another player. o.victim: this player is
   // the one caught, by that (remote) Quadbrute: the same shot of it carrying him down, at full speed
   // (its machine's slow motion already shows in how it moves) and no hand-back blow.
+  //
+  // Shared by every alien's flair move (not only the Skyhook): the move starts it, calls slam() on
+  // its big impact, and passes
+  //   o.cards  — title cards: { catch: [name, tagline], slam: [name, tagline] } (Skyhook's by default;
+  //              shown to the one doing it and, with o.victim, to the one it's done to)
+  //   o.live   — () => whether the move is still going: once false before slam(), the shot skips
+  //              straight to the hand-back (default: the Skyhook's own check)
+  //   o.sound  — [catch sound, slam sound] for G.audio.play (default the Skyhook's fanfare and slam)
   start(P, e, rival, o = {}) {
     this.active = true;
     this.styleName = skyStyleName();
@@ -68,6 +76,9 @@ export class SkyhookCut {
     this.t = 0; this.slamT = -1; this.after = null; this.cut = 0;
     this.e = e; this.rival = rival;
     this.victim = o.victim || null;
+    this.cards = o.cards || null;
+    this.live = o.live || null;
+    this.sound = o.sound || ['skyFanfare', 'skySlam'];
     this.slow = !G.mp?.coop && !this.victim;
     const S = this.victim || P; // (the Quadbrute: the shot is framed on him)
     // film from whichever side of his heading has more room
@@ -81,9 +92,10 @@ export class SkyhookCut {
     this.camY = c.y + 0.6;
     this.k = this.slow ? this.S.kFreeze : 1;
     if (this.S.punch && G.grade) G.grade.uniforms.uRadial.value = 0.05 * this.S.punch; // (the catch lands like a hit)
-    if (this.victim) this.card('SKYHOOKED!', `${this.victim.name} dragged you out of the sky`);
+    if (this.cards?.catch) this.card(...this.cards.catch);
+    else if (this.victim) this.card('SKYHOOKED!', `${this.victim.name} dragged you out of the sky`);
     else this.card('SKYHOOK!', rival ? 'Dragged out of the sky' : 'Out of the sky and into the street');
-    G.audio.play('skyFanfare');
+    if (this.sound[0]) G.audio.play(this.sound[0]);
     this.el.root.classList.add('on', 'sky');
     G.hud.el.hud.classList.add('cine');
   }
@@ -95,11 +107,12 @@ export class SkyhookCut {
     this.slamT = this.t;
     this.after = after;
     this.slamAt.copy((this.victim || G.player).pos);
-    G.audio.play('skySlam');
+    if (this.sound[1]) G.audio.play(this.sound[1]);
     if (G.grade) G.grade.uniforms.uRadial.value = 0.06; // (a punch of radial blur, easing off)
     // hand back to a level gameplay camera (he was probably looking up, aiming the leap)
     G.camPitch = clamp(G.camPitch, -0.3, 0.2);
-    this.card('SKYHOOK SLAM!', this.victim ? 'Driven into the street' : rival ? 'From the top rope' : 'Piledriven from the sky');
+    if (this.cards?.slam) this.card(...this.cards.slam);
+    else this.card('SKYHOOK SLAM!', this.victim ? 'Driven into the street' : rival ? 'From the top rope' : 'Piledriven from the sky');
   }
 
   // the title card, slammed onto the screen (restarts its animation)
@@ -131,7 +144,8 @@ export class SkyhookCut {
     const P = G.player, S = this.S;
     this.t += rdt;
     // the catch fell through (knocked out of the form, an ultimate…): straight to the hand-back
-    if (this.slamT < 0 && (!(this.victim ? P.carried : P.skyhook) || this.t > 7)) this.slamT = this.t - S.stop - S.after;
+    const live = this.live ? this.live() : this.victim ? P.carried : P.skyhook;
+    if (this.slamT < 0 && (!live || this.t > 7)) this.slamT = this.t - S.stop - S.after;
     const u = this.slamT >= 0 ? this.t - this.slamT : -1;
     if (u > S.stop + S.after + S.out) { this.finish(); return; }
     let k;

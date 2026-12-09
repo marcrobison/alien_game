@@ -480,6 +480,12 @@ export class Multiplayer {
     if (this.coop || this.mute || this.ghost) return;
     this.send(pid, { k: 'yank', p: [r2(from.x), r2(from.y), r2(from.z)] });
   }
+  // A flair move threw this rival into the air: his machine launches him (Player.throwUp) at vy,
+  // and he takes perM damage a metre for the fall (up to max). name: the move, for his toast.
+  throwRival(pid, vy, o = {}) {
+    if (this.coop || this.mute || this.ghost) return;
+    this.send(pid, { k: 'throw', vy: r2(vy), pm: r2(o.perM ?? 4), mx: r2(o.max ?? 90), n: String(o.name || '').slice(0, 24) });
+  }
   // ...and landed with him: his machine drives him into the street at p
   hookSlam(pid, p) {
     if (this.coop || this.mute || this.ghost) return;
@@ -631,6 +637,7 @@ export class Multiplayer {
         case 'hurt': this.takeHurt(from, d); break;
         case 'launch': if (!G.me.down) { G.me.vel.y = Math.max(G.me.vel.y, +d.vy || 0); G.me.onGround = false; } break;
         case 'yank': if (!this.coop && r) G.me.yanked(from); break;
+        case 'throw': if (!this.coop && r) G.me.throwUp(clamp(+d.vy || 0, 0, 60), { by: from, perM: clamp(+d.pm || 4, 0, 10), max: clamp(+d.mx || 90, 0, 150), name: String(d.n || '').slice(0, 24) }); break;
         case 'hookslam': if (!this.coop && Array.isArray(d.p) && d.p.length === 3) G.me.slammed(d.p.map((n) => +n || 0)); break;
         case 'orb': G.enemies.takeOrb(d.id); break;
         case 'ultgo': if (r) G.hud.toast(`${r.name} unleashed ${String(d.n).slice(0, 24)}!`, 2.2); break;
@@ -715,7 +722,7 @@ export class Multiplayer {
       if (P.vortex) P.endVortex();
       P.dash = null; P.raying = false; P.rayMesh.visible = false; P.prism = false; P.flying = false;
       P.wallRun = null; P.cling = null; P.plunge = false; P.leaping = false; P.leapAim = false; P.skyhook = null; P.hideLeap();
-      P.carried = null; P.dazed = 0; G.skycut.finish();
+      P.carried = null; P.dazed = 0; P.thrown = null; G.skycut.finish();
       P.stopLoops();
       P.down = true; P.hp = 0;
       P.model.root.visible = false;
