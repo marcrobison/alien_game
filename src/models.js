@@ -717,6 +717,26 @@ export function buildQuadbrute() {
         for (const a of arms) { a.A.rotation.set(x, 0, a.rest * 0.35); a.E.rotation.x = -0.2 * (1 - down); }
         torso.rotation.x += -0.2 * up * (1 - down) + 0.3 * down;
       }
+      if (st.cling) {
+        // hanging on a building's face (about his radius out from it): the upper pair reaches
+        // overhead and the lower pair to shoulder height, arms near straight so the fists land on
+        // the wall's surface rather than inside it; feet braced against it, a slow sway
+        const sw = Math.sin((st.t || 0) * 2.2) * 0.04;
+        torso.rotation.x = 0.3;
+        torso.rotation.y = 0;
+        hips.position.y = 1.55;
+        arms.forEach((a, i) => {
+          const up = i < 2;
+          a.A.rotation.set(up ? -3.05 + sw : -2.8 - sw, 0, a.s * (up ? 0.32 : 0.45));
+          a.E.rotation.x = up ? -0.1 : -0.25;
+        });
+        legs[0].rotation.x = -0.8 + sw; legs[1].rotation.x = -0.55 - sw;
+      } else if (st.plunge) {
+        // plunging: all four fists clasped overhead, knees up, ready to hammer down
+        arms.forEach((a, i) => { const up = i < 2; a.A.rotation.set(up ? -2.95 : -2.55, 0, -a.s * (up ? 0.28 : 0.1)); a.E.rotation.x = -0.3; });
+        legs[0].rotation.x = -0.9; legs[1].rotation.x = -0.4;
+        torso.rotation.x += 0.15;
+      }
       // transformation cutscene: hunched, then rears up flexing all four arms with a bellow,
       // then swings them round in front for a thunderclap
       if (st.intro != null) {

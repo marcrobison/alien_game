@@ -21,6 +21,8 @@ export const Hud = {
       wave: $('waveText'), enemies: $('enemyText'), score: $('scoreText'),
       vig: $('vignette'), flash: $('flash'),
       ult: $('ult'), ultFill: $('ultFill'), ultName: $('ultName'), ultPct: $('ultPct'),
+      leap: $('leapBar'), leapFill: $('leapFill'), leapTick: $('leapTick'), leapPct: $('leapPct'),
+      hook: $('hookMark'), hookLbl: $('hookLbl'),
     };
     this.sils = FORM_ORDER.map((k) => {
       const d = document.createElement('div');
@@ -41,6 +43,36 @@ export const Hud = {
   },
   setHp(f) { this.el.hp.style.width = Math.max(0, f * 100).toFixed(1) + '%'; },
   setStatus(html) { if (html !== this._status) { this.el.status.innerHTML = html; this._status = html; } },
+
+  // Quadbrute's leap charge, under the crosshair: f the charge (0..1, null hides it), reach the
+  // charge it takes to land on the crosshair's spot (a tick on the bar; null: nothing to land on)
+  setLeap(f, reach = null, hook = false) {
+    const e = this.el;
+    if (f == null) {
+      if (this._leapOn) { e.leap.classList.remove('on'); this._leapOn = false; }
+      return;
+    }
+    if (!this._leapOn) { e.leap.classList.add('on'); this._leapOn = true; }
+    e.leapFill.style.width = (f * 100).toFixed(1) + '%';
+    e.leapPct.textContent = hook ? 'SKYHOOK!' : f >= 1 ? 'MAX' : Math.round(f * 100) + '%';
+    e.leap.classList.toggle('hook', hook);
+    e.leap.classList.toggle('full', f >= 1);
+    const tick = reach != null && reach <= 1;
+    e.leap.classList.toggle('reach', tick && f >= reach);
+    e.leap.classList.toggle('far', reach != null && reach > 1);
+    e.leapTick.style.display = tick ? 'block' : 'none';
+    if (tick) e.leapTick.style.left = (Math.max(0, reach) * 100).toFixed(1) + '%';
+  },
+  // Quadbrute's Skyhook reticle on something in the air: at = { x, y } on screen (null hides it);
+  // mode 'lock' (the leap he's aiming will catch it) or 'near' (catchable, not on this arc)
+  setHook(at, mode = null) {
+    const e = this.el.hook;
+    if (!at || !mode) { if (this._hookOn) { e.className = ''; this._hookOn = false; } return; }
+    this._hookOn = true;
+    e.className = 'on ' + mode;
+    e.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px)`;
+    this.el.hookLbl.textContent = mode === 'lock' ? 'SKYHOOK!' : 'AIRBORNE';
+  },
 
   setAbilities(list) {
     this.el.abil.innerHTML = '';

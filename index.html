@@ -19,6 +19,8 @@
 
 <div id="hud" class="hidden">
   <div id="crosshair"></div>
+  <div id="hookMark"><div class="hkRing"></div><div id="hookLbl">SKYHOOK!</div></div>
+  <div id="leapBar"><div class="lbTrack"><div id="leapFill"></div><div id="leapTick"></div></div><div class="lbLbl">LEAP <span id="leapPct">0%</span></div></div>
   <div id="vignette"></div>
   <div id="flash"></div>
 
@@ -32,7 +34,7 @@
     <div id="waveText">WAVE 1</div>
     <div id="enemyText"></div>
   </div>
-  <div id="topright"><div id="scoreText">0</div><div class="sub">SCORE</div></div>
+  <div id="topright"><div id="scoreText">0</div><div class="sub">SCORE</div><div id="mpBoard" class="hidden"></div></div>
 
   <div id="abilities"></div>
 
@@ -87,7 +89,7 @@
           <li><kbd>WASD</kbd> move · <kbd>Mouse</kbd> look</li>
           <li><kbd>Space</kbd> jump · <kbd>Shift</kbd> sprint (kid)</li>
           <li><kbd>LMB</kbd> / <kbd>RMB</kbd> / <kbd>E</kbd> / <kbd>F</kbd> abilities</li>
-          <li><kbd>Esc</kbd> pause</li>
+          <li><kbd>Esc</kbd> pause (in multiplayer: a menu, the game keeps going; while Quadbrute aims a leap, it calls the leap off instead)</li>
           <li><b>Combos:</b> chain hits to build a score multiplier (up to ×3); keep attacking with <kbd>LMB</kbd> for each form's finisher</li>
         </ul>
         <h3>The watch</h3>
@@ -104,8 +106,8 @@
         <h3>Forms</h3>
         <ul class="forms">
           <li><b class="c1">Cinderskull</b> fire, flight, melts steel, drinks fire. Hates water. <i>Ultimate: Supernova</i> boils away all water, lights oil.</li>
-          <li><b class="c2">Quadbrute</b> four arms, grabs and throws robots, cars and trees (swing a tree with <kbd>LMB</kbd>), thunderclap, block-leap. Slow to turn. <i>Ultimate: Earthbreaker</i> topples bosses.</li>
-          <li><b class="c3">Velocirazor</b> blinding speed, runs up walls and across water, vortex. Slips on oil and gravel. <i>Ultimate: Stopwatch</i> shreds swarms.</li>
+          <li><b class="c2">Quadbrute</b> four arms, grabs and throws robots, cars and trees (swing a tree with <kbd>LMB</kbd>), thunderclap. Hold <kbd>Space</kbd> to charge a leap and aim it freely with the crosshair (no lock-on: lead your target): the longer you hold, the farther he reaches. Aimed at a wall he pounces straight at it; aimed at the street or a roof, more charge sends him higher over the same spot (a tap off a wall just drops him onto it), and the faster he comes down, the harder he slams. The bar under the crosshair shows the charge, its tick the charge that reaches the crosshair; <kbd>Esc</kbd> calls the leap off. <b>Skyhook:</b> leap into anything in the air (a flying robot, a rival on his jets or up a wall) to grab it and drag it down with you, in a slow-motion cutscene that ends in a slam. While you aim, anything in the air gets a reticle; it turns gold (and so does the arc) when the leap will catch it. The ring shows where he'll land and the disc what his slam will hit. Release to jump: onto roofs, robots, or the wall of the building across the street, where he hangs on and leaps back and forth to climb higher (<kbd>Shift</kbd> lets go). <kbd>Shift</kbd> in the air plunges: the farther he falls, the harder he lands. Slow to turn. <i>Ultimate: Earthbreaker</i> topples bosses.</li>
+          <li><b class="c3">Velocirazor</b> blinding speed, runs up walls (<kbd>Space</kbd> kicks off) and across water, vortex. Slips on oil and gravel. <i>Ultimate: Stopwatch</i> shreds swarms.</li>
           <li><b class="c4">Shardjaw</b> crystal walls and cages, shards, reflects lasers. Sonic attacks crack him. <i>Ultimate: Prism Cathedral</i> drinks lasers.</li>
         </ul>
         <h3>Difficulty</h3>
@@ -117,10 +119,28 @@
       </div>
     </div>
     <button id="startBtn">CLICK TO START</button>
+    <div id="mp">
+      <h3>Multiplayer <span class="mpHint">up to 4 players on this server · co-op against the waves, or versus</span></h3>
+      <div class="mpLine">
+        <input id="mpName" maxlength="16" placeholder="Your name" autocomplete="off" spellcheck="false" />
+        <button id="mpHostCoop" class="alt">HOST CO-OP</button>
+        <button id="mpHostVs" class="alt">HOST VERSUS</button>
+      </div>
+      <div class="mpLine" id="mpJoinRow">
+        <input id="mpCode" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false" />
+        <button id="mpJoin" class="alt">JOIN GAME</button>
+      </div>
+      <div id="mpLobby" class="hidden">
+        <div class="mpRoomRow">ROOM <b id="mpRoom"></b> <span id="mpMode"></span></div>
+        <ul id="mpPlayers"></ul>
+        <button id="mpStart" class="hidden">START MULTIPLAYER</button>
+      </div>
+      <div id="mpNote"></div>
+    </div>
   </div>
 </div>
 
-<div id="pause" class="screen hidden"><div class="panel small"><h2>PAUSED</h2><p>Click to resume</p></div></div>
+<div id="pause" class="screen hidden"><div class="panel small"><h2 id="pauseTitle">PAUSED</h2><p id="pauseSub">Click to resume</p></div></div>
 <div id="over" class="screen hidden"><div class="panel small"><h2 id="overTitle">GAME OVER</h2><p id="overSub"></p><button id="restartBtn">PLAY AGAIN</button></div></div>
 
 <script type="module" src="src/main.js"></script>

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { G } from './state.js';
 import { V3, rand, clamp } from './util.js';
 
-const _v = new V3(), _v2 = new V3();
+const _v = new V3(), _v2 = new V3(), _v3 = new V3();
 const FWD = new V3(0, 0, 1);
 
 export class Projectiles {
@@ -42,6 +42,9 @@ export class Projectiles {
       r: { bullet: 0.2, water: 0.3, fireball: 0.4, shard: 0.25, missile: 0.35, car: 1.6, tree: 2, ricochet: 0.2, oil: 0.35 }[type],
       grav: { water: -9, car: -22, tree: -22, oil: -9 }[type] || 0, life: o.life ?? 4, car: o.car, tree: o.tree, spin: new V3(rand(-3, 3), rand(-2, 2), rand(-3, 3)),
       source: o.source, dmgType: { bullet: 'bullet', water: 'water', missile: 'explosion', oil: 'explosion' }[type] || 'bullet',
+      // multiplayer: target = the player a missile homes on; ghost = a copy of another player's
+      // shot, shown here but harmless (their machine deals its damage)
+      target: o.target, ghost: !!o.ghost,
     };
     mesh.position.copy(p.pos);
     this.list.push(p);
@@ -140,13 +143,16 @@ export class Projectiles {
   update(dt) {
     const P = G.player, W = G.world, E = G.enemies;
     const pc = P.center(new V3());
+    const M = G.mp;
     for (let i = this.list.length - 1; i >= 0; i--) {
       const p = this.list[i];
+      if (M) M.ghost = p.ghost;
       const sdt = p.owner === 'enemy' ? dt * G.projTimeScale : dt;
       p.life -= sdt;
       // missiles home a little
       if (p.type === 'missile') {
-        const want = _v.subVectors(pc, p.pos).normalize().multiplyScalar(p.vel.length());
+        const tc = M && p.target != null ? M.centerOf(p.target, _v3) : pc;
+        const want = _v.subVectors(tc, p.pos).normalize().multiplyScalar(p.vel.length());
         p.vel.lerp(want, 1 - Math.exp(-1.6 * sdt));
         if (Math.random() < 0.7) G.fx.smoke(p.pos, 1, 0x555555, 0.5);
         G.fx.emit('add', p.pos, { count: 1, color: 0xff6a30, spread: 0.3, life: [0.1, 0.2], size: [0.3, 0.4], intensity: 2.5 });
@@ -231,5 +237,6 @@ export class Projectiles {
       }
       if (dead) this.remove(i);
     }
+    if (M) M.ghost = false;
   }
 }

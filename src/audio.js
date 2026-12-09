@@ -1,6 +1,27 @@
-// Tiny WebAudio synth: every sound in the game is generated, no assets.
+// Tiny WebAudio synth: every sound in the game is generated, no assets — unless sounds/custom.json
+// names an audio file (in sounds/) to play in place of one of them, e.g.
+//   { "skyFanfare": "my-fanfare.mp3", "skySlam": "my-slam.mp3" }
+// (an empty name, or a file that won't load, keeps the generated sound).
 let ctx = null, master = null, noiseBuf = null;
 const last = {};
+const custom = {}; // sound name → decoded AudioBuffer
+const playing = {}; // sound name → the custom file's source now playing
+
+async function loadCustom() {
+  try {
+    const res = await fetch('sounds/custom.json', { cache: 'no-cache' });
+    if (!res.ok) return;
+    const map = await res.json();
+    for (const [name, file] of Object.entries(map)) {
+      if (name.startsWith('_') || typeof file !== 'string' || !file) continue;
+      try {
+        const r = await fetch('sounds/' + encodeURIComponent(file));
+        if (!r.ok) { console.warn(`sounds/custom.json: couldn't load sounds/${file} for "${name}"`); continue; }
+        custom[name] = await ctx.decodeAudioData(await r.arrayBuffer());
+      } catch (e) { console.warn(`sounds/custom.json: sounds/${file} for "${name}" isn't audio this browser can play`); }
+    }
+  } catch (_) { /* no custom sounds */ }
+}
 
 function env(g, t, vol, attack, dur) {
   g.gain.setValueAtTime(0.0001, t);
@@ -27,6 +48,7 @@ export const Sfx = {
     noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
     const d = noiseBuf.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    loadCustom();
   },
 
   tone(f, { type = 'sine', dur = 0.15, vol = 0.2, f2 = null, delay = 0, attack = 0.005 } = {}) {
@@ -57,6 +79,31 @@ export const Sfx = {
     s.start(t, Math.random() * 1.5); s.stop(t + dur + 0.05);
   },
 
+  // A brass note: three detuned saws through a lowpass that blares open on the attack (and a
+  // little scoop up into the pitch), held, then released.
+  brass(f, { dur = 0.3, vol = 0.1, delay = 0, bright = 3200 } = {}) {
+    if (!ctx) return;
+    const t = ctx.currentTime + delay;
+    const fl = ctx.createBiquadFilter();
+    fl.type = 'lowpass'; fl.Q.value = 1.4;
+    fl.frequency.setValueAtTime(f * 1.5, t);
+    fl.frequency.exponentialRampToValueAtTime(bright, t + 0.05);
+    fl.frequency.exponentialRampToValueAtTime(Math.max(f * 2.5, 900), t + dur);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.03);
+    g.gain.linearRampToValueAtTime(vol * 0.7, t + dur);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur + 0.15);
+    for (const det of [-8, 0, 7]) {
+      const o = ctx.createOscillator();
+      o.type = 'sawtooth'; o.detune.value = det;
+      o.frequency.setValueAtTime(f * 0.97, t);
+      o.frequency.exponentialRampToValueAtTime(f, t + 0.05);
+      o.connect(fl); o.start(t); o.stop(t + dur + 0.2);
+    }
+    fl.connect(g); g.connect(master);
+  },
+
   // A continuous filtered-noise bed (jets, wind). Returns a handle.
   loop({ type = 'bandpass', f = 600, q = 1 } = {}) {
     if (!ctx) return { set() {}, stop() {} };
@@ -80,6 +127,14 @@ export const Sfx = {
     const now = ctx.currentTime;
     if (last[name] && now - last[name] < minGap) return;
     last[name] = now;
+    if (custom[name]) { // (a file named in sounds/custom.json, in place of the generated one)
+      try { playing[name]?.stop(); } catch (_) {} // (never two of the same file over each other)
+      const s = ctx.createBufferSource();
+      s.buffer = custom[name]; s.connect(master); s.start();
+      playing[name] = s;
+      s.onended = () => { if (playing[name] === s) playing[name] = null; };
+      return;
+    }
     const T = this.tone.bind(this), N = this.noise.bind(this);
     switch (name) {
       case 'click': T(1900, { type: 'square', dur: 0.035, vol: 0.12 }); T(950, { type: 'square', dur: 0.03, vol: 0.08, delay: 0.02 }); break;
@@ -177,6 +232,31 @@ export const Sfx = {
         T(2200, { type: 'sawtooth', f2: 400, dur: 0.6, vol: 0.12 }); T(3300, { type: 'triangle', f2: 1100, dur: 0.8, vol: 0.08 });
         N({ type: 'highpass', f: 2500, dur: 0.7, vol: 0.3 }); N({ f: 600, f2: 60, dur: 1.2, vol: 0.4, delay: 0.05 });
         break;
+      // Quadbrute's Skyhook, wrestling-show style: a brass entrance fanfare on the catch (with the
+      // crowd starting to rise), then on the slam a big brass hit, the ring bell and the crowd going off
+      case 'skyFanfare': {
+        const B = this.brass.bind(this);
+        const C4 = 261.6, F4 = 349.2, G4 = 392, A4 = 440, C5 = 523.3;
+        [[C4, 0.09, 0], [C4, 0.09, 0.13], [F4, 0.34, 0.26], [A4, 0.1, 0.68], [G4, 0.1, 0.81], [C5, 0.75, 0.95]]
+          .forEach(([f, d, at]) => B(f, { dur: d, vol: 0.09, delay: at }));
+        B(F4, { dur: 0.75, vol: 0.05, delay: 0.95 }); B(A4, { dur: 0.75, vol: 0.05, delay: 0.95 });
+        T(70, { f2: 52, dur: 0.45, vol: 0.3 }); T(70, { f2: 52, dur: 0.6, vol: 0.32, delay: 0.95 }); // (timpani)
+        N({ type: 'bandpass', f: 900, q: 0.6, dur: 2.2, vol: 0.14, attack: 1.0 }); // (the crowd, rising)
+        break;
+      }
+      case 'skySlam': {
+        const B = this.brass.bind(this);
+        // (the brass hit only goes with the generated fanfare: over a custom track it would clash)
+        if (!custom.skyFanfare) [174.6, 261.6, 349.2, 440, 523.3].forEach((f) => B(f, { dur: 0.85, vol: 0.06, bright: 4200 }));
+        for (let i = 0; i < 3; i++) { // (the ring bell: ding ding ding)
+          const at = 0.12 + i * 0.16;
+          T(1180, { dur: 1.1, vol: 0.07, delay: at }); T(2950, { dur: 0.7, vol: 0.035, delay: at }); T(3930, { type: 'triangle', dur: 0.4, vol: 0.025, delay: at });
+        }
+        N({ type: 'bandpass', f: 1100, q: 0.5, dur: 2.8, vol: 0.32, attack: 0.06 }); // (the crowd pops)
+        N({ type: 'highpass', f: 3000, dur: 1.6, vol: 0.07, delay: 0.1 });
+        for (let i = 0; i < 4; i++) T(1400 + Math.random() * 600, { f2: 2300 + Math.random() * 500, dur: 0.35, vol: 0.025, delay: 0.25 + Math.random() * 1.2 }); // (whistles)
+        break;
+      }
       case 'bossRoar': T(55, { type: 'sawtooth', f2: 40, dur: 1.4, vol: 0.18, attack: 0.1 }); T(110, { type: 'square', f2: 70, dur: 1.2, vol: 0.06 }); N({ f: 300, f2: 120, dur: 1.4, vol: 0.4, attack: 0.1 }); [392, 523, 659].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.08, delay: 0.2 + i * 0.1 })); break;
     }
   },
