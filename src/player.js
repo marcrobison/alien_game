@@ -7,9 +7,9 @@ import { V3, clamp, lerp, rand, damp, approach, turnToward, wrapAngle, dirFromYa
 import { POND } from './world.js';
 import { CYC, cycSlot, cycHoldAt, Funnel } from './cyclone.js';
 
-// Velocirazor's Wall Flip: range of the skill shot (m), the climb (m up the wall) it takes before
-// it's allowed, the damage of the dive, how long (s) the dive takes at most
-const FLIP = { range: 24, climb: 3, dmg: 75, hit: 2.4 };
+// Velocirazor's Wall Flip: its reach (m), the climb (m up the wall) it takes before it's on, the
+// damage of the dive, and how near (m) the spot he dives at they must still be for it to land
+const FLIP = { range: 26, climb: 1.5, dmg: 75, hit: 2.4 };
 
 export const FORMS = {
   boy:   { name: 'Kid',         color: '#e0712a', maxHp: 100, speed: 6.5, sprint: 10, accel: 40, decel: 40, turn: 14, jump: 9, radius: 0.4, height: 1.5, cam: [5.2, 1.5], light: [0x000000, 0] },
@@ -21,9 +21,9 @@ export const FORMS = {
 
 const ABILITIES = {
   boy: [{ key: 'LMB', name: 'Punch', id: 'punch' }, { key: 'SHIFT', name: 'Sprint', id: 'sprint' }, { key: 'Q', name: 'Pop the dial', id: 'dial' }],
-  cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'SPACE by foe', name: 'Sky Carry (RMB drops)', id: 'carry' }, { key: 'SHIFT', name: 'Hellfire Tackle', id: 'tackle' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
+  cinder: [{ key: 'LMB', name: 'Fireball', id: 'fire' }, { key: 'RMB', name: 'Heat Ray', id: 'ray' }, { key: 'E', name: 'Sky Carry (grab / drop)', id: 'carry' }, { key: 'F', name: 'Flare Burst', id: 'flare' }, { key: 'SPACE (hold)', name: 'Flame-jet Flight', id: 'fly' }, { key: 'SHIFT', name: 'Hellfire Tackle', id: 'tackle' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   quad: [{ key: 'LMB', name: 'Four-Fist Combo', id: 'punch' }, { key: 'RMB', name: 'Thunderclap', id: 'clap' }, { key: 'E', name: 'Grab / Throw', id: 'grab' }, { key: 'SPACE (hold)', name: 'Charged Leap', id: 'leap' }, { key: 'WASD (on a wall)', name: 'Climb', id: 'climb' }, { key: 'LEAP INTO', name: 'Skyhook', id: 'skyhook' }, { key: 'SHIFT (air)', name: 'Plunge', id: 'plunge' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
-  velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Cyclone Lift', id: 'cyclone' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'LMB (on a wall)', name: 'Wall Flip', id: 'flip' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
+  velo: [{ key: 'LMB', name: 'Blitz Strike', id: 'strike' }, { key: 'RMB (hold)', name: 'Cyclone Lift', id: 'cyclone' }, { key: 'E', name: 'Tie-Up', id: 'tie' }, { key: 'F (on a wall)', name: 'Wall Flip', id: 'flip' }, { key: 'RUN', name: 'Wall-run / Water-run', id: 'run' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
   shard: [{ key: 'LMB', name: 'Shard Volley', id: 'shard' }, { key: 'RMB', name: 'Crystal Wall', id: 'wall' }, { key: 'E', name: 'Crystal Cage', id: 'cage' }, { key: 'F', name: 'Crystal Hammer', id: 'hammer' }, { key: 'SHIFT (hold)', name: 'Prism Stance', id: 'prism' }, { key: 'C (hold)', name: 'Spire Launch', id: 'spire' }, { key: 'V / WHEEL', name: 'Gun / Sword Mode', id: 'mode' }, { key: 'T', name: 'Tap Emblem', id: 'tap' }],
 };
 // Shardjaw in sword mode: LMB swings the gem sword instead of firing shards
@@ -154,11 +154,13 @@ function spireSubject(e, facing) {
 }
 
 // Cinderskull's grabs (Player.cgStart). CG: each one's number in st.cg (sent on, so his victim's
-// machine knows which it's caught in). CARRY: Sky Carry's reach (m), how long his grip holds (s),
-// and how much each blow from what he carries takes off it (s). TACKLE: speed, range, reach.
+// machine knows which it's caught in). SKYC: Sky Carry's reach (m), climb speed while carrying,
+// fall damage per metre dropped, and what each blow from what he carries does to him (hp; no time
+// limit: he holds on as long as he can take it). TACKLE: speed, range, reach.
 const CG = { tackle: 1, carry: 2 };
-const SKYC = { reach: 3.2, grip: 4.5, rise: 6.5, perM: 3, hit: 0.3 };
-const TACKLE = { reach: 3.4, speed: 42, range: 75, dmg: 120, dmgR: 80 };
+const SKYC = { reach: 3.2, rise: 6.5, perM: 3, chip: 3, hit: 4 };
+// toss: how far ahead (m) a wall makes him let go; glide: how fast (m/s) it flies on alone
+const TACKLE = { reach: 3.4, speed: 42, range: 75, dmg: 120, dmgR: 80, toss: 9, glide: 26 };
 const _ce = new THREE.Euler(), _cs = new V3(), _cv = new V3(), _cv2 = new V3(), _cv3 = new V3();
 
 // A held tree sits in Quadbrute's two left fists: the trunk runs from the lower-left fist up
@@ -704,12 +706,9 @@ export class Player {
       let grav = GRAV;
       if (this.wallRun) {
         grav = 0;
-        if (this.wallFlip?.aim) this.vel.y = 0; // (hangs there while he lines up a Wall Flip)
-        else {
-          this.vel.y = clamp(this.speed, 15, 45); // up the wall as fast as he was running at it
-          // ends when he lets go of W, slows down, or there's no wall left under his feet
-          if (!Input.down('KeyW') || this.speed < 14 || rectGap(this.wallRun.b, this.pos) > this.radius + 0.4) { this.wallRun = null; this.vel.y = 2; }
-        }
+        this.vel.y = clamp(this.speed, 15, 45); // up the wall as fast as he was running at it
+        // ends when he lets go of W, slows down, or there's no wall left under his feet
+        if (!Input.down('KeyW') || this.speed < 14 || rectGap(this.wallRun.b, this.pos) > this.radius + 0.4) { this.wallRun = null; this.vel.y = 2; }
         if (this.wallRun && Math.random() < 0.6) G.fx.emit('add', this.pos, { count: 2, color: 0x3a8cff, spread: 1, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
       }
       if (this.form === 'cinder' && !this.onGround) grav = 16;
@@ -2072,13 +2071,15 @@ export class Player {
   // ------------------------------------------------------------------ Cinderskull's grabs
   // Two ways he takes hold of someone (this.cgrab is the one in progress; g.e who, g.rival whether
   // that's another player):
-  //   Sky Carry (his flight: SPACE with someone right in front of him): he takes off with them in
-  //     his arms and steers as usual. RMB lets go, or his grip gives out (SKYC.grip seconds, less
-  //     each time what he carries hits him: updateCarry), and they fall; the drop hurts by height.
+  //   Sky Carry (E with someone right in front of him): he grabs them, and they go wherever he
+  //     does: SPACE flies them up. E or RMB lets go, and they fall; the drop hurts by height. No time
+  //     limit: what he carries fights back (a robot chips at him, a rival hits him: updateCarry,
+  //     carryHit), so it's how much he can take.
   //   Hellfire Tackle (SHIFT, close and looking at someone): drags them sideways, very fast, along
-  //     where the camera looks (updateTackle), up to TACKLE.range metres. As they are about to meet
-  //     something solid (not a tree) he lets go and they slam into it and explode in fire: that
-  //     explosion alone is in slow motion (G.slowmo). No wall by max range: they explode there.
+  //     where the camera looks (updateTackle), up to TACKLE.range metres, at full speed. With a wall
+  //     coming up (not a tree) he lets go and throws a fireball after them (cgToss): from there it's
+  //     a cutscene, side-on and in slow motion, of them flying in on fire, slamming into it and
+  //     exploding (cgBlast). No wall by max range: they explode there, in a short cinematic.
   // g.vc is the middle of what he has hold of, turned g.vp/g.vw/g.vr; cgPlace puts it there. A
   // robot is put there directly. Another player's stand-in is too, on this screen, and that
   // player's own machine is told he's caught (G.mp.cgrab) and from then on puts him there itself
@@ -2109,11 +2110,11 @@ export class Player {
     }
     return best;
   }
-  // SPACE, from his flight: someone right in front of him is taken along
+  // E: someone right in front of him is grabbed (SPACE then flies them up)
   tryCarry() {
-    if (this.cgrab || this.soak >= 0.85 || this.grounded > 0 || !this.ready('carry')) return false;
+    if (this.cgrab || !this.ready('carry') || G.time - (this.cgEndT ?? -9) < 0.4) return false;
     const e = this.cgFront(SKYC.reach, 0.55);
-    if (!e) return false;
+    if (!e) { this.cool('carry', 0.4); G.hud.toast('Sky Carry: get right up to someone and face them', 1.2); return false; }
     this.cgStart('carry', e);
     return true;
   }
@@ -2136,7 +2137,7 @@ export class Player {
     if (Math.hypot(d.x, d.z) > 0.01) this.facing = Math.atan2(d.x, d.z);
     if (!carry) { this.stopLoops(); this.moveYaw = this.facing = G.camYaw; this.speed = 0; this.vel.set(0, 0, 0); }
     const g = this.cgrab = {
-      move, e, rival, drive: true, pin: rival ? e : null, t: 0, grip: SKYC.grip, chip: 0.6, lastFight: -9,
+      move, e, rival, drive: true, pin: rival ? e : null, t: 0, chip: 0.6, lastFight: -9,
       yaw: this.facing, dist: 0, v: 0, ph: 'drag', tick: 0, arms: carry ? 1 : 2,
       vc: new V3(), vp: 0, vw: this.facing, vr: 0,
     };
@@ -2144,9 +2145,8 @@ export class Player {
     else { E.grab(e); this.held = { kind: 'enemy', ref: e }; }
     if (carry) {
       this.cool('carry');
-      this.vel.y = Math.max(this.vel.y, 5); this.onGround = false;
       this.cgHold(this.facing, g.vc);
-      G.hud.toast('Sky Carry! Hold SPACE to climb, RMB lets go', 2);
+      G.hud.toast('Got them! Hold SPACE to fly them up, E or RMB lets go', 2);
     } else this.cgTackleSpot(g);
     this.st.cg = CG[move]; this.st.cgph = 0;
     this.cgPlace();
@@ -2192,7 +2192,7 @@ export class Player {
     const st = this.st;
     st.cg = st.cgph = st.cgA = 0;
     if (g.move === 'tackle') this.vel.y = Math.min(this.vel.y, 0);
-    G.hud.setGrip(null);
+    this.cgEndT = G.time; // (the E that let go mustn't grab them straight back: tryCarry)
   }
 
   // His hold: what he caught hangs in front of him, its back to his chest and its shoulders in his
@@ -2242,31 +2242,27 @@ export class Player {
     const r = g.rival ? G.mp?.remotes.get(e.rival) : null;
     // what he had hold of is gone (destroyed, knocked out, left the game, got taken off him)
     if (e.dead || (g.rival && (!r || r.down)) || (!g.rival && !e.grabbed)) { this.cgEnd(); return; }
-    g.grip -= dt;
     // what he carries fights back (a robot chips at him; another player's blows come in as 'cgfight': carryHit)
     if (!g.rival && (g.chip -= dt) <= 0) {
-      g.chip = 0.8; g.grip -= SKYC.hit;
+      g.chip = 0.8;
       G.fx.sparks(this.center(_cv), 0xffc070, 5, 5); G.audio.play('hit', 0.1);
-      this.hurt(3, 'melee');
+      this.hurt(SKYC.chip, 'melee');
       if (this.cgrab !== g) return;
     }
-    if (Input.mousePressed[2] && g.t > 0.3) { this.cgEnd(); return; }
-    if (g.grip <= 0) { G.hud.toast('His grip gave out!', 1.2); this.cgEnd(); return; }
+    if ((Input.mousePressed[2] || Input.hit('KeyE')) && g.t > 0.3) { this.cgEnd(); return; }
     // in his arms: kicking a little, its back to his chest
     this.cgHold(this.facing, g.vc); g.vp = -0.1 + Math.sin(g.t * 9) * 0.15; g.vw = this.facing; g.vr = Math.sin(g.t * 7) * 0.2;
     this.cgPlace();
     st.cgA = 1;
-    G.hud.setGrip(clamp(g.grip / SKYC.grip, 0, 1), Math.max(0, g.grip));
   }
   // versus: the one he is carrying hit back (their machine sent 'cgfight')
   carryHit(by) {
     const g = this.cgrab;
     if (!g || g.move !== 'carry' || !g.rival || g.e.rival !== by || G.time - g.lastFight < 0.1) return;
     g.lastFight = G.time;
-    g.grip -= SKYC.hit;
     if (G.mp) { G.mp.lastHitBy = by; G.mp.lastHitT = G.time; }
     G.fx.sparks(this.center(_cv), 0xffc070, 6, 5); G.audio.play('hit', 0.1);
-    this.hurt(4, 'pvp', { pvp: true });
+    this.hurt(SKYC.hit, 'pvp', { pvp: true });
   }
 
   // where the victim is dragged: out in front of him along the drag, lying flat
@@ -2306,19 +2302,18 @@ export class Player {
         const lead = e.radius * 0.8 + 0.5 + g.v * 0.06;
         const solid = this.cgSolid(this.pos.x, this.pos.y + 0.8, this.pos.z, this.radius * 0.8)
           || this.cgSolid(g.vc.x + f.x * lead, g.vc.y, g.vc.z + f.z * lead, e.radius * 0.8);
-        if (solid || g.dist >= TACKLE.range) {
-          if (!solid) { this.cgBlast(g, g.vc, null); return; }
-          g.ph = 'toss'; g.t = 0; g.vv = TACKLE.speed * 1.3; this.st.cgph = 2;
-          G.audio.play('throw');
-        }
+        // a wall coming up ahead (TACKLE.toss m off): let go now, so it has a stretch to fly alone
+        const wall = g.dist > 4 && W.raycast(g.vc, f, TACKLE.toss) < TACKLE.toss;
+        if (solid || wall) { this.cgToss(g); break; }
+        if (g.dist >= TACKLE.range) { this.cgBlast(g, g.vc, null); return; }
       } else {
-        // let go: he brakes, it flies on at the thing it was about to hit
-        g.v = Math.max(0, g.v - 260 * s);
+        // let go: he brakes, it flies on, on fire, at the thing it was about to hit
+        g.v = Math.max(0, g.v - 120 * s);
         this.pos.x += f.x * g.v * s; this.pos.z += f.z * g.v * s;
         g.vc.x += f.x * g.vv * s; g.vc.z += f.z * g.vv * s;
-        g.vp -= 25 * s; // (end over end)
+        g.vp -= 9 * s; // (end over end)
         const hit = this.cgSolid(g.vc.x + f.x * e.radius * 0.6, g.vc.y, g.vc.z + f.z * e.radius * 0.6, e.radius * 0.8);
-        if (hit || g.t > 0.3) { this.cgBlast(g, g.vc, hit); return; }
+        if (hit || g.t > 1.2) { this.cgBlast(g, g.vc, hit); return; }
       }
     }
     if (this.cgrab !== g) return;
@@ -2336,7 +2331,31 @@ export class Player {
         if (this.onGround) G.fx.decal('scorch', this.pos.x, this.pos.z, 1.6, 14, undefined, 1, { y: this.pos.y });
         G.enemies.aoe(g.vc, 2.2, 14, { knock: 10, up: 3, exclude: e, silent: true });
       }
+    } else {
+      // let go of: it burns as it flies (his fireball caught it), his jets dying down behind
+      this.cgFlames(_cv.copy(g.vc), -f.x * 5, 2.5, -f.z * 5, dt * 3, 1.3);
+      this.cgJet(0.25);
     }
+  }
+  // Hellfire Tackle: a wall (or a car…) just ahead, so he lets go and it flies the rest on its own.
+  // He throws a fireball after it as it goes, it catches fire, and from here to the blast is the
+  // cutscene: side-on, in slow motion (style 'side'; cgBlast lands it).
+  cgToss(g) {
+    const e = g.e, f = dirFromYaw(g.yaw, _cv2);
+    g.ph = 'toss'; g.t = 0; g.vv = TACKLE.glide; this.st.cgph = 2;
+    G.audio.play('throw');
+    // the fireball, from his hand at where it will be a beat from now
+    const src = this.model.handWorld(0, new V3());
+    const at = g.vc.clone().addScaledVector(f, g.vv * 0.12);
+    G.proj.spawn('fireball', src, at.sub(src).normalize().multiplyScalar(70), { owner: 'player', dmg: 8, scale: 1.3 });
+    this.startAtk('throw', 0.3, { atkHand: 0 });
+    G.audio.play('fireball');
+    this.flare = 1;
+    if (!g.rival) e.burn = Math.max(e.burn || 0, 3);
+    const subject = { pos: g.vc, facing: g.yaw, radius: 1.2, height: 1.2, center: (out = new V3()) => out.copy(g.vc) };
+    G.skycut.finish();
+    G.skycut.start(this, e, g.rival, { subject, style: 'side', sound: [], live: () => true, cards: { catch: null, slam: ['HELLFIRE TACKLE!', 'Slammed into the wall'] } });
+    g.cut = true;
   }
   // it hit `hit` (null: just reached max range) at `at`: the blast. Big damage and a ball of fire,
   // and that moment alone is in slow motion.
@@ -2346,7 +2365,7 @@ export class Player {
     const c = at.clone(), d = dirFromYaw(g.yaw, new V3());
     const q = new V3(c.x - d.x * (hit ? e.radius + 0.3 : 0), 0, c.z - d.z * (hit ? e.radius + 0.3 : 0));
     q.y = W.groundY(q.x, q.z, c.y + 0.5);
-    fx.explosion(c, 2.2);
+    fx.explosion(c, g.cut ? 1.5 : 2.2); // (smaller in the cutscene: held in slow motion, it would white out the shot)
     fx.ring(c, 0xff8a30, 0.8, 13, 0.6, { intensity: 1.4 });
     fx.ring(c, 0xfff0c0, 0.4, 8, 0.4, { intensity: 1 });
     fx.emit('add', c, { count: 50, color: 0xff7a20, spread: 9, up: 4, life: [0.3, 0.8], size: [0.3, 0.8], intensity: 2.4, drag: 1.2 });
@@ -2356,7 +2375,7 @@ export class Player {
     fx.fire(c, 2, 8);
     fx.decal('scorch', q.x, q.z, 6, 30, undefined, 1, { y: q.y });
     fx.shake(1.8);
-    G.hud.flash('#ffd0a0', 0.4, 0.3);
+    G.hud.flash('#ffd0a0', 0.15, 0.2); // (light: the cinematic that follows should be seen)
     W.smash(c, 3); W.glassShatter(c, 16); W.blast(c, 14, 20); W.heatArea(q, 6, 1);
     for (const car of W.cars) if ((car.state === 'parked' || car === hit?.ref) && Math.hypot(car.pos.x - c.x, car.pos.z - c.z) < 5.5) W.igniteCar(car);
     if (hit?.kind === 'car' && hit.ref.state === 'parked') W.wreckCar(hit.ref);
@@ -2375,15 +2394,28 @@ export class Player {
       e.body.rotation.set(0, 0, 0);
       if (!e.dead) { E.pile(e, q.clone()); E.damage(e, TACKLE.dmg, { burn: 4 }); }
     }
-    G.hud.banner('HELLFIRE TACKLE!', hit ? 'Slammed into the wall' : 'Burned out at full range', 1.6, '#ff8a2a');
-    G.slowmo = { k: 0.12, hold: 0.45, ease: 0.7 };
     this.flare = 1;
     this.cgEnd();
+    // the blast as a short cinematic (the drag before it stays full speed): the flair-move cutscene
+    // started straight at its impact, so it's just the hit-stop, the title card and the camera
+    // swinging round the fireball in slow motion before handing back (no music)
+    const tag = hit ? (hit.kind === 'car' ? 'Rammed into a car' : 'Slammed into the wall') : 'Burned out at full range';
+    if (g.cut && G.skycut.active) {
+      // the side-on shot of it flying in (cgToss) lands here
+      G.skycut.cards.slam = ['HELLFIRE TACKLE!', tag];
+      G.skycut.slam(g.rival);
+      return;
+    }
+    // (no wall in range: just the blast, framed as something big so the camera stands back from
+    // the fireball instead of in it)
+    const subject = { pos: c, facing: g.yaw + Math.PI, radius: 3, height: 5, far: 1.8, center: (out = new V3()) => out.copy(c).setY(c.y + 1) };
+    G.skycut.start(this, e, g.rival, { subject, style: 'orbit', sound: [], live: () => true, cards: { catch: ['HELLFIRE TACKLE!', tag], slam: ['HELLFIRE TACKLE!', tag] } });
+    G.skycut.slam(g.rival);
   }
   // ---- on the receiving end (versus: another player's Cinderskull, by, caught this one with
   // move m; G.mp 'cgrab'). Helpless in its grip, put where its machine says (updateGrip) until the
   // tackle's blast (slammed) or he lets go of him in the air (throwUp: he falls the rest himself).
-  // He can hit back (the carry): mash an attack button, and it takes some of the grip's time.
+  // He can hit back (the carry): mash an attack button, and every blow hurts the Cinderskull.
   gripped(by, m) {
     const r = G.mp?.remotes.get(by);
     if (this.down || G.ult?.active || !r || r.down) return;
@@ -2405,7 +2437,7 @@ export class Player {
     G.skycut.finish();
     G.fx.shake(0.5);
     G.hud.flash('#ff9a40', 0.4, 0.3);
-    G.hud.toast(m === 'carry' ? `${r.name} is flying off with you! Mash attack to hit back and break free` : `${r.name} has you in a Hellfire Tackle!`, 2.2);
+    G.hud.toast(m === 'carry' ? `${r.name} has grabbed you! Mash attack to hit back and make him drop you` : `${r.name} has you in a Hellfire Tackle!`, 2.2);
   }
   updateGrip(dt) {
     const c = this.carried, r = G.mp?.remotes.get(c.by);
@@ -2413,7 +2445,7 @@ export class Player {
     // let go in mid-air (Sky Carry: its machine threw him, throwUp): he falls the rest of the way
     // himself, and the fall hurts (thrownLand)
     if (this.thrown) { this.carried = null; return; }
-    // hitting back (Sky Carry): every blow hurts him and loosens his grip, on his machine (carryHit)
+    // hitting back (Sky Carry): every blow hurts him, on his machine (carryHit)
     if (c.m === 'carry' && c.t - c.fight > 0.1 && (Input.mousePressed[0] || Input.mousePressed[2] || Input.hit('KeyE') || Input.hit('KeyF'))) {
       c.fight = c.t;
       G.mp?.cgfight(c.by);
@@ -2456,76 +2488,97 @@ export class Player {
   }
 
   // ------------------------------------------------------------------ Velocirazor's Wall Flip
-  // LMB while wall-running (after climbing FLIP.climb m): he hangs on the wall and a line shows
-  // where the crosshair points; hold it on an enemy (in front of the camera, within FLIP.range, in
-  // the clear) and let go: he pushes off in a backflip and dives head-first at where it was when
-  // he let go. No lock-on: whatever has moved off that spot by the time he gets there is a miss
-  // and he just drops to the street. A hit (the dive ends within FLIP.hit of the spot) is a heavy
-  // blow shot as a short cutscene (G.skycut, framed on the impact, no music). Everyone else sees
-  // it from his position and pose (st.hkP) as streamed; a rival takes the blow over the network
-  // like any hit (Enemies.damage -> Multiplayer.hitRival).
+  // On a wall-run (once FLIP.climb m up, off cooldown), whenever there's someone to dive at, an
+  // "F · WALL FLIP" marker sits on them: the best placed enemy away from the wall, within
+  // FLIP.range and in the clear, the one nearest the crosshair first (flipTarget, every frame in
+  // flipPrompt). The first time one lights up on a run, time slows for a moment so there's a beat
+  // to take it. F (or LMB) goes: he pushes off in a backflip and dives head-first at where they
+  // were when he went (startFlip). No homing: whoever has moved off that spot by the time he gets
+  // there is a miss. The whole move is a cutscene (G.skycut, no music): the push-off held in slow
+  // motion, the dive, and on arrival the impact (DIRECT HIT, a heavy blow) or the miss. Everyone
+  // else sees it from his position and pose (st.hkP) as streamed; a rival takes the blow over the
+  // network like any hit (Enemies.damage -> Multiplayer.hitRival).
   flipTarget() {
-    const t = this.aim.target;
-    if (!t || t.dead || t.grabbed || t.caged) return null;
-    const c = G.enemies.center(t, new V3()), o = this.center(new V3()), d = c.clone().sub(o), len = d.length();
-    if (len > FLIP.range || len < 2 || d.dot(this.aim.dir) < 0.9 * len) return null; // (in front of the camera, on the crosshair)
-    d.divideScalar(len);
-    if (G.world.raycast(o, d, len) < len - t.radius - 0.6) return null; // (something in the way)
-    return { e: t, c, len };
+    const wr = this.wallRun;
+    if (!wr) return null;
+    const o = this.center(new V3()), at = this.aim.target, c = new V3(), d = new V3();
+    // (seen from just off the wall's face: at a low frame rate he can be a little way into it)
+    const b = wr.b;
+    if (wr.nx) o.x = wr.nx > 0 ? Math.max(o.x, b.maxX + 0.8) : Math.min(o.x, b.minX - 0.8);
+    if (wr.nz) o.z = wr.nz > 0 ? Math.max(o.z, b.maxZ + 0.8) : Math.min(o.z, b.minZ - 0.8);
+    let best = null, bs = Infinity;
+    for (const e of G.enemies.list) {
+      if (e.dead || e.grabbed || e.caged) continue;
+      G.enemies.center(e, c); d.subVectors(c, o);
+      const len = d.length();
+      if (len > FLIP.range || len < 3) continue;
+      if ((d.x * wr.nx + d.z * wr.nz) / len < 0.2) continue; // (out from the wall, not along it)
+      d.divideScalar(len);
+      if (G.world.raycast(o, d, len) < len - e.radius - 0.6) continue; // (something in the way)
+      const s = len / FLIP.range - 0.8 * d.dot(this.aim.dir) - (e === at ? 1 : 0);
+      if (s < bs) { bs = s; best = { e, c: c.clone(), len }; }
+    }
+    return best;
+  }
+  // every frame he isn't mid-flip: whether it's on, and the marker on whom
+  flipPrompt() {
+    const wr = this.wallRun;
+    const T = wr && this.form === 'velo' && !this.cyclone && !G.skycut.active && this.ready('flip') && this.pos.y - wr.y0 >= FLIP.climb ? this.flipTarget() : null;
+    this.flipT = T;
+    if (!wr) this._flipRun = false;
+    if (!T) { if (this._flipMark) { G.hud.setHook(null); this._flipMark = false; } return; }
+    // on the target; or, with it off screen (behind him, as he faces the wall), under the crosshair
+    let at = this.screenOf(T.c), lbl = 'F · WALL FLIP';
+    if (!at || at.x < 30 || at.x > innerWidth - 30 || at.y < 30 || at.y > innerHeight - 30) {
+      at = { x: innerWidth / 2, y: innerHeight * 0.64 }; lbl = 'F · WALL FLIP (behind you)';
+    }
+    G.hud.setHook(at, 'lock', lbl);
+    this._flipMark = true;
+    if (!this._flipRun) {
+      // the first time one lights up on this run: a beat of slow motion to take it
+      this._flipRun = true;
+      G.slowmo = { k: 0.3, hold: 0.55, ease: 0.45 };
+      G.audio.play('whoosh', 0.3);
+      if (!this._toldFlip) { this._toldFlip = true; G.hud.toast('Target! Press F to Wall Flip', 1.6); }
+    }
   }
   endFlip() {
     this.wallFlip = null;
     G.hud.setHook(null);
   }
+  // F / LMB with a target lit up: off the wall, in a cutscene
+  startFlip(T) {
+    const wr = this.wallRun, from = this.pos.clone(), b = wr.b, r = this.radius + 0.05;
+    // (pushed back out to the wall's face, should he have sunk into it at a low frame rate)
+    if (wr.nx) from.x = wr.nx > 0 ? Math.max(from.x, b.maxX + r) : Math.min(from.x, b.minX - r);
+    if (wr.nz) from.z = wr.nz > 0 ? Math.max(from.z, b.maxZ + r) : Math.min(from.z, b.minZ - r);
+    const f = this.wallFlip = { go: true, t: 0, from, nx: wr.nx, nz: wr.nz, e: T.e, rival: T.e.rival != null, c: T.c.clone() };
+    const d = T.c.clone().sub(from).normalize();
+    f.f0 = this.facing = Math.atan2(wr.nx, wr.nz); // (his back to the street as he pushes off)
+    f.to = T.c.clone().addScaledVector(d, -this.height * 0.5); // (the crown of his head on it)
+    f.alpha = clamp(Math.asin(-d.y), -0.3, 1.2);
+    f.dur = clamp(T.len / 40, 0.45, 0.7);
+    f.yaw = Math.atan2(f.to.x - from.x, f.to.z - from.z);
+    this.cool('flip');
+    this.wallRun = null; this.onGround = false; this.vel.set(0, 0, 0); this.speed = 0;
+    G.slowmo = null;
+    G.hud.setHook(null); this._flipMark = false;
+    G.audio.play('whoosh');
+    G.fx.ring(this.center(), 0x9ad0ff, 0.4, 3, 0.3, { intensity: 1.2 });
+    G.fx.emit('add', this.center(), { count: 14, color: 0x3a8cff, spread: 3, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
+    G.fx.dust(from, 8, 1);
+    // the cutscene: held on the push-off, following the dive, the impact (or the miss) on arrival
+    G.skycut.finish();
+    G.skycut.start(this, T.e, f.rival, {
+      live: () => !!this.wallFlip?.go, sound: [], style: 'classic', // (side-on: along the wall, never into it)
+      cards: { catch: ['WALL FLIP!', 'Off the wall, headfirst'], slam: ['DIRECT HIT!', f.rival ? 'He never saw it coming' : 'Dead on target'] },
+    });
+  }
   updateWallFlip(dt) {
-    // the cutscene's slam, a beat after the impact
-    if (this.flipCut) {
-      if (!G.skycut.active) this.flipCut = null;
-      else if (G.skycut.t > 0.55) { const c = this.flipCut; this.flipCut = null; G.skycut.slam(c.rival); }
-    }
     const f = this.wallFlip;
-    if (!f) return;
+    if (!f) { this.flipPrompt(); return; }
     if (this.form !== 'velo' || this.down || this.thrown || this.carried) { this.endFlip(); return; }
     f.t += dt;
-    if (f.aim) {
-      // (let go of the wall, kicked off, ran out of time, a cutscene: it's off)
-      if (!this.wallRun || G.skycut.active || f.t > 4 || Input.hit('Space')) { this.cool('flip', 1); this.endFlip(); return; }
-      const T = this.flipTarget(), o = this.center(_v), end = _v2.copy(o).addScaledVector(this.aim.dir, FLIP.range);
-      const stop = G.world.raycast(o, this.aim.dir, FLIP.range);
-      if (stop < FLIP.range) end.copy(o).addScaledVector(this.aim.dir, stop);
-      G.fx.beam(o, T ? T.c : end, T ? 0xffd060 : 0x6ab0ff, 0.05, 0.06);
-      const sc = T ? G.enemies.center(T.e, _v3) : this.aim.target ? G.enemies.center(this.aim.target, _v3) : null;
-      G.hud.setHook(sc && this.screenOf(sc), T ? 'lock' : 'near');
-      this.facing = turnToward(this.facing, Math.atan2(this.aim.dir.x, this.aim.dir.z), 8 * dt);
-      if (Input.mouse[0]) return;
-      // let go: off the wall
-      const wr = this.wallRun, from = this.pos.clone();
-      f.aim = false; f.go = true; f.t = 0;
-      f.from = from; f.nx = wr.nx; f.nz = wr.nz; f.f0 = this.facing;
-      f.e = T?.e ?? null; f.rival = f.e?.rival != null;
-      if (T) {
-        f.c = T.c.clone();
-        const d = T.c.clone().sub(from).normalize();
-        f.to = T.c.clone().addScaledVector(d, -this.height * 0.5); // (the crown of his head on it)
-        f.alpha = clamp(Math.asin(-d.y), -0.3, 1.2);
-        f.dur = clamp(T.len / 45, 0.4, 0.65);
-        this.cool('flip');
-      } else {
-        // nothing on the crosshair: he springs off and drops (a whiff)
-        f.to = from.clone().add(new V3(wr.nx * 5, 0, wr.nz * 5));
-        f.to.y = Math.max(G.world.groundY(f.to.x, f.to.z, from.y), from.y - 6);
-        f.alpha = 0.5; f.dur = 0.45; f.c = null;
-        this.cool('flip', 3);
-        G.hud.toast('No target: the flip whiffs.', 1);
-      }
-      f.yaw = Math.atan2(f.to.x - from.x, f.to.z - from.z);
-      this.wallRun = null; this.onGround = false; this.vel.set(0, 0, 0); this.speed = 0;
-      G.hud.setHook(null);
-      G.audio.play('whoosh');
-      G.fx.ring(this.center(), 0x9ad0ff, 0.4, 3, 0.3, { intensity: 1.2 });
-      G.fx.emit('add', this.center(), { count: 14, color: 0x3a8cff, spread: 3, life: [0.2, 0.4], size: [0.2, 0.4], intensity: 2 });
-      return;
-    }
     // the flip and dive
     const k = Math.min(1, f.t / f.dur), kk = Math.pow(k, 1.35), arc = Math.sin(Math.PI * k) * (1 - k);
     this.pos.lerpVectors(f.from, f.to, kk);
@@ -2542,8 +2595,13 @@ export class Player {
     this.endFlip();
     this.vel.set(0, -4, 0); this.speed = 8; this.onGround = false;
     const t = f.e;
-    if (f.c && t && !t.dead && G.enemies.center(t, _v).distanceTo(f.c) < FLIP.hit + t.radius) this.flipHit(t, f);
-    else if (f.c) { this.cool('flip', 4); G.hud.toast('Missed! He moved off the spot.', 1.2); }
+    if (t && !t.dead && G.enemies.center(t, _v).distanceTo(f.c) < FLIP.hit + t.radius) this.flipHit(t, f);
+    else {
+      this.cool('flip', 4);
+      if (G.skycut.active && G.skycut.cards) G.skycut.cards.slam = ['MISSED!', 'He moved off the spot'];
+      G.fx.dust(this.pos, 10, 1.4);
+    }
+    G.skycut.slam(f.rival); // (the cutscene's impact: the hit-stop, the card, the hand-back)
   }
   flipHit(t, f) {
     const c = G.enemies.center(t, new V3()), dir = dirFromYaw(f.yaw, new V3());
@@ -2554,13 +2612,6 @@ export class Player {
     G.fx.shake(1);
     G.audio.play('punch'); G.audio.play('crack');
     G.hud.flash('#ffffff', 0.3, 0.2);
-    const focus = { pos: c.clone().setY(Math.max(0, t.pos.y)), height: 2, radius: 1, facing: f.yaw, center(out) { return out.copy(c); } };
-    G.skycut.finish();
-    G.skycut.start(this, t, f.rival, {
-      focus, live: () => !!this.flipCut, sound: [],
-      cards: { catch: ['WALL FLIP!', 'Off the wall, headfirst'], slam: ['DIRECT HIT!', f.rival ? 'He never saw it coming' : 'Dead on target'] },
-    });
-    this.flipCut = { rival: f.rival };
   }
 
   // Velocirazor, mid wall-run: Space kicks off the wall, back the way he came
@@ -2786,7 +2837,10 @@ export class Player {
           if (st.atk === 'ray') st.atk = null;
         }
 
-        if (Input.hit('KeyE') && this.ready('flare') && !hands) {
+        // Sky Carry (E): grab whoever is right in front of him (from then on updateCarry has them)
+        if (Input.hit('KeyE') && !this.cgrab) this.tryCarry();
+        // Flare Burst (F)
+        if (Input.hit('KeyF') && this.ready('flare') && !hands) {
           this.cool('flare');
           this.startAtk('flare', 0.55);
           this.flare = 1;
@@ -2804,9 +2858,8 @@ export class Player {
           G.audio.play('fireball'); G.audio.play('explode');
         }
 
-        // Flame-jet flight (taking off with someone right in front of him takes them along: Sky Carry)
+        // Flame-jet flight (with someone in his arms, Sky Carry, they go up with him)
         this.flying = false;
-        if (Input.hit('Space') && this.tryCarry()) { /* (started: the lift-off below takes both of them up) */ }
         if (Input.down('Space') && this.grounded > 0) {
           if (Input.hit('Space')) G.hud.toast('The jets won\'t light: you were just dragged down!', 1);
         } else if (Input.down('Space')) {
@@ -2974,14 +3027,11 @@ export class Player {
       }
       // ============================================================ VELOCIRAZOR
       case 'velo': {
-        // LMB on a wall he has run a way up: hold to aim a Wall Flip, release to go (updateWallFlip)
-        if (Lp && this.wallRun && !this.wallFlip && !this.cyclone) {
-          if (!this.ready('flip')) G.hud.toast('Wall Flip is recharging.', 0.8);
-          else if (this.pos.y - this.wallRun.y0 < FLIP.climb) G.hud.toast('Run further up the wall first.', 0.9);
-          else {
-            this.wallFlip = { aim: true, t: 0 };
-            G.hud.toast('Aim at an enemy (within 24 m) and release to flip.', 1.6);
-          }
+        // Wall Flip: F (or LMB) on a wall-run, with the marker on someone (flipPrompt)
+        if ((Input.hit('KeyF') || Lp) && this.wallRun && !this.wallFlip && !this.cyclone) {
+          if (this.flipT) this.startFlip(this.flipT);
+          else if (!this.ready('flip')) G.hud.toast('Wall Flip is recharging.', 0.8);
+          else G.hud.toast(`No one to dive at: Wall Flip needs an enemy within ${FLIP.range} m out from the wall.`, 1.4);
         }
         if (Lp && this.ready('strike') && !this.vortex && !this.cyclone && !this.wallFlip && !this.wallRun && !this.cling) {
           this.cool('strike');

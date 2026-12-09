@@ -72,13 +72,14 @@ export const Hud = {
   },
   // Quadbrute's Skyhook reticle on something in the air: at = { x, y } on screen (null hides it);
   // mode 'lock' (the leap he's aiming will catch it) or 'near' (catchable, not on this arc)
-  setHook(at, mode = null) {
+  // (label: another move's own text for the marker)
+  setHook(at, mode = null, label = null) {
     const e = this.el.hook;
     if (!at || !mode) { if (this._hookOn) { e.className = ''; this._hookOn = false; } return; }
     this._hookOn = true;
     e.className = 'on ' + mode;
     e.style.transform = `translate(${at.x.toFixed(1)}px, ${at.y.toFixed(1)}px)`;
-    this.el.hookLbl.textContent = mode === 'lock' ? 'SKYHOOK!' : 'AIRBORNE';
+    this.el.hookLbl.textContent = label || (mode === 'lock' ? 'SKYHOOK!' : 'AIRBORNE');
   },
 
   setAbilities(list) {

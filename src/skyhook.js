@@ -32,6 +32,10 @@ export const SKY_STYLES = {
 // Each Skyhook is shot in the next style in turn (from a random one), unless one is pinned:
 // G.skyStyle, or ?sky=<name> in the address (remembered; ?sky=rotate goes back to rotating).
 const ORDER = Object.keys(SKY_STYLES);
+// ...and ones a move asks for by name (o.style), not in the rotation:
+//   side — Hellfire Tackle's: a side-on tracking shot of what he let go of gliding into the wall,
+//          time near stopped as he lets go and slow all the way to the blast, then the fireball.
+SKY_STYLES.side = { name: 'Side-on', freeze: 0.15, kFreeze: 0.04, catchT: 0.45, kCatch: 0.1, ramp: 0.35, kFall: 0.28, stop: 0.22, kStop: 0.02, after: 0.95, kAfter: 0.22, out: 0.5, punch: 0.5 };
 let turn = Math.random() * ORDER.length | 0;
 export function skyStyleName() {
   const q = new URLSearchParams(location.search).get('sky');
@@ -69,6 +73,7 @@ export class SkyhookCut {
   //   o.live   — () => whether the move is still going: once false before slam(), the shot skips
   //              straight to the hand-back (default: the Skyhook's own check)
   //   o.sound  — [catch sound, slam sound] for G.audio.play (default the Skyhook's fanfare and slam)
+  //   o.style  — a SKY_STYLES name to shoot it in (default: the next in the rotation)
   //   o.subject — what the shot is framed on instead of the one doing it (a move that throws
   //              something else into the air, or a dive): { pos, facing, radius, height, center(out) }
   //              (it may move; o.focus is accepted as another name for it, and a move can also
@@ -76,7 +81,7 @@ export class SkyhookCut {
   start(P, e, rival, o = {}) {
     this.active = true;
     this.focus = o.focus || null;
-    this.styleName = skyStyleName();
+    this.styleName = SKY_STYLES[o.style] ? o.style : skyStyleName();
     this.S = SKY_STYLES[this.styleName];
     this.t = 0; this.slamT = -1; this.after = null; this.cut = 0;
     this.e = e; this.rival = rival;
@@ -98,7 +103,7 @@ export class SkyhookCut {
     this.camY = c.y + 0.6;
     this.k = this.slow ? this.S.kFreeze : 1;
     if (this.S.punch && G.grade) G.grade.uniforms.uRadial.value = 0.05 * this.S.punch; // (the catch lands like a hit)
-    if (this.cards?.catch) this.card(...this.cards.catch);
+    if (this.cards && 'catch' in this.cards) { if (this.cards.catch) this.card(...this.cards.catch); } // (catch: null, no card till the slam)
     else if (this.victim) this.card('SKYHOOKED!', `${this.victim.name} dragged you out of the sky`);
     else this.card('SKYHOOK!', rival ? 'Dragged out of the sky' : 'Out of the sky and into the street');
     if (this.sound[0]) G.audio.play(this.sound[0]);
@@ -223,8 +228,8 @@ export class SkyhookCut {
         } else {
           slamLook(this.look);
           this.around(0.85 + 0.7 * ss(0, St + S.out, u), dir); // (still circling the crater)
-          const dist = lerp(9, 7.5, ss(0, St, u));
-          this.camPos.set(P.pos.x + dir.x * dist, low, P.pos.z + dir.z * dist);
+          const dist = lerp(9, 7.5, ss(0, St, u)) * (this.subject?.far || 1); // (far: a subject that wants a wider shot)
+          this.camPos.set(P.pos.x + dir.x * dist, low + (this.subject?.far ? 1.5 : 0), P.pos.z + dir.z * dist);
           fov = 62;
         }
         break;
@@ -253,6 +258,18 @@ export class SkyhookCut {
           fov = 58;
           roll = -0.1;
         }
+        break;
+      }
+      case 'side': {
+        // level with it, off to its side and a little behind, tracking it in; after the blast, held
+        // on the fireball, easing in a touch
+        if (u < 0) this.look.set(cx, cy, cz);
+        else this.look.copy(this.slamAt).setY(this.slamAt.y + 0.8);
+        this.around(-0.35, dir);
+        // (pulled well back from the blast: in slow motion the fireball would fill the screen)
+        const at = u < 0 ? P.pos : this.slamAt, dist = u < 0 ? 11 : lerp(18, 16, ss(0, St + S.out, u));
+        this.camPos.set(at.x + dir.x * dist, Math.max(this.camY + 0.6, low + 0.8) + (u < 0 ? 0 : 2), at.z + dir.z * dist);
+        fov = 56;
         break;
       }
       default: { // classic
