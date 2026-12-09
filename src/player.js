@@ -667,7 +667,10 @@ export class Player {
     }
 
     // ---- form abilities
-    if (canAct && Input.hit('KeyR')) G.ult.tryStart();
+    // R aims the ultimate (a preview of where it lands and who it hits), R or LMB unleashes it; the
+    // clicks that confirm or call it off are used up there, not passed on to his moves
+    if (canAct) G.ult.input();
+    else G.ult.cancelAim();
     if (G.ult.active) return; // the ultimate's cutscene takes over from here
     if (canAct) this.abilities(dt);
     else { this.raying = false; this.rayMesh.visible = false; this.prism = false; }

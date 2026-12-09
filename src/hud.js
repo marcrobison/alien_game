@@ -82,6 +82,20 @@ export const Hud = {
     this.el.hookLbl.textContent = label || (mode === 'lock' ? 'SKYHOOK!' : 'AIRBORNE');
   },
 
+  // the ultimate being aimed (name null hides it): info is what it will hit; none colours that a
+  // warning (nothing in range); color the alien's
+  setUltAim(name, info = '', color = '#ffd27a', none = false) {
+    const e = this._ua || (this._ua = { root: document.getElementById('ultAim'), name: document.getElementById('uaName'), info: document.getElementById('uaInfo') });
+    if (!name) { if (this._uaOn) { e.root.classList.remove('on'); this._uaOn = false; } return; }
+    const key = `${name}|${info}|${color}|${none}`;
+    if (key === this._uaKey && this._uaOn) return;
+    this._uaKey = key; this._uaOn = true;
+    e.name.textContent = name; e.info.textContent = info;
+    e.root.style.setProperty('--uac', color);
+    e.root.classList.add('on');
+    e.root.classList.toggle('none', none);
+  },
+
   setAbilities(list) {
     this.el.abil.innerHTML = '';
     this.abChips = list.map((a) => {

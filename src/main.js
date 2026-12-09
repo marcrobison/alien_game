@@ -249,6 +249,7 @@ document.addEventListener('pointerlockchange', () => {
     // the mouse back either way; a click on the game grabs it again)
     const P = G.player;
     if (P.cancelLeap('Leap called off · click to grab the mouse again') || performance.now() - (P._cancelAt || 0) < 400) return;
+    if (G.ult.cancelAim('Ultimate held back · click to grab the mouse again')) return; // (likewise aiming an ultimate)
     pause();
   }
 });

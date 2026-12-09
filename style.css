@@ -52,6 +52,19 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 /* ...in crystal green on what Shardjaw's Spire Launch will throw */
 #hookMark.spire .hkRing { border-color: #7affb0; box-shadow: 0 0 18px #39ff7a, inset 0 0 12px rgba(57,255,122,.6); border-radius: 22%; }
 #hookMark.spire #hookLbl { color: #b8ffd6; text-shadow: 0 0 10px #39ff7a, 0 0 3px #000; }
+/* Aiming an ultimate (R): its name, what it will hit, and the keys; under the crosshair */
+#ultAim { position: absolute; left: 50%; top: calc(50% + 34px); width: 420px; margin-left: -210px; text-align: center;
+  opacity: 0; transform: translateY(6px); transition: opacity .12s, transform .12s; pointer-events: none;
+  --uac: #ffd27a; }
+#ultAim.on { opacity: 1; transform: none; }
+#uaName { font-size: 20px; font-weight: 900; letter-spacing: .2em; color: var(--uac);
+  text-shadow: 0 0 12px var(--uac), 0 0 3px #000; animation: leapPulse .4s ease-in-out infinite alternate; }
+#uaInfo { margin-top: 2px; font-size: 13px; font-weight: 800; letter-spacing: .14em; color: #fff;
+  text-shadow: 0 0 4px #000, 0 0 2px #000; }
+#ultAim.none #uaInfo { color: #ff9a8a; }
+#ultAim .uaKeys { margin-top: 4px; font-size: 11px; font-weight: 700; letter-spacing: .1em; color: rgba(255,255,255,.75);
+  text-shadow: 0 0 4px #000; }
+#ultAim kbd { font: inherit; padding: 0 4px; border: 1px solid rgba(255,255,255,.6); border-radius: 3px; }
 #vignette { position: absolute; inset: 0; opacity: 0; transition: opacity .25s;
   background: radial-gradient(ellipse at center, transparent 50%, rgba(255,0,0,.55) 100%); }
 #flash { position: absolute; inset: 0; opacity: 0; background: var(--green); mix-blend-mode: screen; }
