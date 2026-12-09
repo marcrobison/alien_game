@@ -34,7 +34,7 @@ export class Projectiles {
     else if (type === 'tree') mesh = o.tree.group;
     else {
       mesh = new THREE.Mesh(this.geo[type], this.mat[type]);
-      if (type === 'fireball' && o.scale) mesh.scale.setScalar(o.scale);
+      if ((type === 'fireball' || type === 'shard') && o.scale) mesh.scale.setScalar(o.scale); // (shard: Spire Launch's ring)
       this.scene.add(mesh);
     }
     const p = {

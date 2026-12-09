@@ -486,6 +486,12 @@ export class Multiplayer {
     if (this.coop || this.mute || this.ghost) return;
     this.send(pid, { k: 'throw', vy: r2(vy), pm: r2(o.perM ?? 4), mx: r2(o.max ?? 90), n: String(o.name || '').slice(0, 24) });
   }
+  // ...Shardjaw's Spire Launch, after throwRival: he hangs at the top for hang seconds and
+  // watches it as a cutscene of his own (Player.spireLofted)
+  spire(pid, hang) {
+    if (this.coop || this.mute || this.ghost) return;
+    this.send(pid, { k: 'spire', h: r2(hang) });
+  }
   // ...and landed with him: his machine drives him into the street at p
   hookSlam(pid, p) {
     if (this.coop || this.mute || this.ghost) return;
@@ -506,6 +512,7 @@ export class Multiplayer {
       case 'throw': if (mine) E.throwEnemy(e, de(d.a) ?? new V3()); break;
       case 'pile': if (mine && de(d.a)?.isVector3) E.pile(e, de(d.a)); break;
       case 'tie': E.tie(e); break;
+      case 'launch': if (mine && Array.isArray(d.a)) E.launch(e, clamp(+d.a[0] || 0, 0, 60), clamp(+d.a[1] || 0, 0, 3)); break;
     }
   }
 
@@ -613,7 +620,7 @@ export class Multiplayer {
     const E = G.enemies, list = [];
     for (const e of E.list) {
       if (e.dead || e.rival != null) continue;
-      const flags = (e.grabbed ? 1 : 0) | (e.thrown ? 2 : 0) | (e.caged ? 4 : 0) | (e.act?.jumped ? 8 : 0);
+      const flags = (e.grabbed ? 1 : 0) | (e.thrown ? 2 : 0) | (e.caged ? 4 : 0) | (e.act?.jumped ? 8 : 0) | (e.launched ? 16 : 0);
       list.push([e.id, e.type, r2(e.pos.x), r2(e.pos.y), r2(e.pos.z), r2(e.yaw), Math.ceil(e.hp), e.maxHp, flags,
         r2(e.stun), r2(e.trip), r2(e.tied), r2(e.burn), r2(e.lifted), r2(e.topple), r2(e.moving || 0), e.burst || 0, r2(e.cd),
         r2(e.charge || 0), r2(e.pulse || 0), r2(e.P.rear || 0), e.act?.kind || 0, r2(e.act?.t || 0),
@@ -638,6 +645,7 @@ export class Multiplayer {
         case 'launch': if (!G.me.down) { G.me.vel.y = Math.max(G.me.vel.y, +d.vy || 0); G.me.onGround = false; } break;
         case 'yank': if (!this.coop && r) G.me.yanked(from); break;
         case 'throw': if (!this.coop && r) G.me.throwUp(clamp(+d.vy || 0, 0, 60), { by: from, perM: clamp(+d.pm || 4, 0, 10), max: clamp(+d.mx || 90, 0, 150), name: String(d.n || '').slice(0, 24) }); break;
+        case 'spire': if (!this.coop && r) G.me.spireLofted(from, clamp(+d.h || 0, 0, 3)); break;
         case 'hookslam': if (!this.coop && Array.isArray(d.p) && d.p.length === 3) G.me.slammed(d.p.map((n) => +n || 0)); break;
         case 'orb': G.enemies.takeOrb(d.id); break;
         case 'ultgo': if (r) G.hud.toast(`${r.name} unleashed ${String(d.n).slice(0, 24)}!`, 2.2); break;
@@ -675,6 +683,7 @@ export class Multiplayer {
       n.p.set(x, y, z); n.t = s.t; n.age = 0; n.yaw = yaw;
       e.hp = hp; e.maxHp = mh;
       e.grabbed = !!(fl & 1); e.thrown = !!(fl & 2); e.caged = fl & 4 ? (e.caged || true) : null;
+      e.launched = !!(fl & 16); // (up in the air off a Spire Launch: a guest's Skyhook can catch it)
       e.stun = stun; e.trip = trip; e.tied = tied; e.burn = burn; e.lifted = lifted; e.topple = topple;
       e.moving = moving; e.burst = burst; e.cd = cd; e.charge = charge; e.pulse = Math.max(e.pulse || 0, pulse); e.P.rear = rear;
       e.act = ak ? { kind: ak, t: at, jumped: !!(fl & 8) } : null;

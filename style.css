@@ -49,6 +49,9 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
   animation: hookSpin .5s ease-in-out infinite alternate; }
 #hookMark.lock #hookLbl { color: #ffd27a; font-size: 16px; text-shadow: 0 0 10px #ff9a3d, 0 0 3px #000; }
 @keyframes hookSpin { from { transform: scale(1) rotate(0); } to { transform: scale(1.2) rotate(20deg); } }
+/* ...in crystal green on what Shardjaw's Spire Launch will throw */
+#hookMark.spire .hkRing { border-color: #7affb0; box-shadow: 0 0 18px #39ff7a, inset 0 0 12px rgba(57,255,122,.6); border-radius: 22%; }
+#hookMark.spire #hookLbl { color: #b8ffd6; text-shadow: 0 0 10px #39ff7a, 0 0 3px #000; }
 #vignette { position: absolute; inset: 0; opacity: 0; transition: opacity .25s;
   background: radial-gradient(ellipse at center, transparent 50%, rgba(255,0,0,.55) 100%); }
 #flash { position: absolute; inset: 0; opacity: 0; background: var(--green); mix-blend-mode: screen; }
@@ -157,6 +160,8 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 #cine.sky #cineCard.show { animation: skyCard .32s cubic-bezier(.2,1.6,.4,1); }
 #cine.sky #cineName { color: #ffd27a; font-style: italic; text-shadow: 0 0 28px #ff9a3d, 0 4px 0 #7a2a10, 0 6px 18px #000; }
 #cine.sky #cineTag { color: #fff1c4; }
+#cine.sky.spire #cineName { color: #b8ffd6; text-shadow: 0 0 28px #39ff7a, 0 4px 0 #0b5a2a, 0 6px 18px #000; } /* (Shardjaw's Spire Launch) */
+#cine.sky.spire #cineTag { color: #e0fff0; }
 @keyframes skyCard { from { opacity: 0; transform: scale(2.2) rotate(-4deg); } to { opacity: 1; transform: none; } }
 #cineTag { margin-top: 10px; font-size: clamp(12px, 1.5vw, 18px); font-weight: 700; letter-spacing: .38em; text-transform: uppercase; text-shadow: 0 2px 6px #000; }
 
