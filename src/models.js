@@ -483,6 +483,20 @@ export function buildCinderskull() {
         for (let i = 0; i < 2; i++) { arms[i].A.rotation.set(-0.3 * p, 0, (i ? -1 : 1) * 1.4 * p); }
         torso.rotation.x = -0.25 * p;
       } else torso.rotation.y = 0;
+      // his flair moves (st.cgA, from Player.updateCgrab): 1 holding someone in front of him, 2 arms
+      // driven forward (the tackle, the dive, the throw), 3 heaved up overhead, 4 flung wide
+      const ga = st.cgA | 0;
+      if (ga) {
+        for (let i = 0; i < 2; i++) {
+          const s = i ? -1 : 1;
+          if (ga === 1) { arms[i].A.rotation.set(-0.8, 0, -s * 0.28); arms[i].E.rotation.x = -0.55; }
+          else if (ga === 2) { arms[i].A.rotation.set(-1.5, 0, -s * 0.12); arms[i].E.rotation.x = -0.1; }
+          else if (ga === 3) { arms[i].A.rotation.set(-2.95, 0, s * 0.25); arms[i].E.rotation.x = -0.45; }
+          else { arms[i].A.rotation.set(-0.25, 0, s * 1.3); arms[i].E.rotation.x = -0.25; }
+        }
+        if (ga === 2) torso.rotation.x += 0.3;
+        if (ga === 3) torso.rotation.x -= 0.2;
+      }
       // transformation cutscene: hunched over in the green glow, then rears back, flings his
       // arms wide and roars fire (the flame head is driven through st.flare)
       r.roar = 0;

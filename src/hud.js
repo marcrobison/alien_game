@@ -21,7 +21,7 @@ export const Hud = {
       wave: $('waveText'), enemies: $('enemyText'), score: $('scoreText'),
       vig: $('vignette'), flash: $('flash'),
       ult: $('ult'), ultFill: $('ultFill'), ultName: $('ultName'), ultPct: $('ultPct'),
-      leap: $('leapBar'), leapFill: $('leapFill'), leapTick: $('leapTick'), leapPct: $('leapPct'),
+      leap: $('leapBar'), leapFill: $('leapFill'), leapTick: $('leapTick'), leapPct: $('leapPct'), leapName: $('leapLbl'),
       hook: $('hookMark'), hookLbl: $('hookLbl'),
     };
     this.sils = FORM_ORDER.map((k) => {
@@ -48,11 +48,11 @@ export const Hud = {
   // charge it takes to land on the crosshair's spot (a tick on the bar; null: nothing to land on)
   setLeap(f, reach = null, hook = false, label = 'LEAP') {
     const e = this.el;
-    if (f != null && this._lbl !== label) { this._lbl = label; document.getElementById('leapLbl').textContent = label; }
     if (f == null) {
       if (this._leapOn) { e.leap.classList.remove('on'); this._leapOn = false; }
       return;
     }
+    if (label !== this._leapLbl) { e.leapName.textContent = label; this._leapLbl = label; }
     if (!this._leapOn) { e.leap.classList.add('on'); this._leapOn = true; }
     e.leapFill.style.width = (f * 100).toFixed(1) + '%';
     e.leapPct.textContent = hook ? 'SKYHOOK!' : f >= 1 ? 'MAX' : Math.round(f * 100) + '%';
@@ -63,6 +63,12 @@ export const Hud = {
     e.leap.classList.toggle('far', reach != null && reach > 1);
     e.leapTick.style.display = tick ? 'block' : 'none';
     if (tick) e.leapTick.style.left = (Math.max(0, reach) * 100).toFixed(1) + '%';
+  },
+  // Cinderskull's Sky Carry grip meter (the same bar under the crosshair): f the grip left (0..1,
+  // null hides it), secs the time left
+  setGrip(f, secs = 0) {
+    this.setLeap(f, null, false, 'GRIP');
+    if (f != null) this.el.leapPct.textContent = secs.toFixed(1) + 's';
   },
   // Quadbrute's Skyhook reticle on something in the air: at = { x, y } on screen (null hides it);
   // mode 'lock' (the leap he's aiming will catch it) or 'near' (catchable, not on this arc)

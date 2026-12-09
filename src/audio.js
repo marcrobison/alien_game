@@ -313,6 +313,8 @@ export const Sfx = {
       // ...and everyone's (the world hears them, the cutscene's sounds are the players' own)
       case 'cyclone': N({ type: 'bandpass', f: 300, f2: 1900, q: 2, dur: 0.9, vol: 0.3, attack: 0.15 }); N({ type: 'bandpass', f: 400, f2: 2600, dur: 0.32, vol: 0.2, q: 1.2 }); break;
       case 'cycloneLaunch': N({ type: 'bandpass', f: 250, f2: 5000, q: 1.3, dur: 0.5, vol: 0.35 }); N({ f: 500, f2: 60, dur: 0.9, vol: 0.4, delay: 0.04 }); T(70, { f2: 30, dur: 0.6, vol: 0.3 }); break;
+      // Cinderskull's Hellfire Tackle blast: plain effects, no music
+      case 'hellfire': N({ f: 1000, f2: 45, dur: 1.4, vol: 0.85 }); T(60, { f2: 20, dur: 1.2, vol: 0.6 }); for (let i = 0; i < 5; i++) N({ type: 'highpass', f: 2200 + Math.random() * 2000, dur: 0.12, vol: 0.1, delay: 0.25 + i * 0.12 }); break;
       case 'bossRoar': T(55, { type: 'sawtooth', f2: 40, dur: 1.4, vol: 0.18, attack: 0.1 }); T(110, { type: 'square', f2: 70, dur: 1.2, vol: 0.06 }); N({ f: 300, f2: 120, dur: 1.4, vol: 0.4, attack: 0.1 }); [392, 523, 659].forEach((f, i) => T(f, { type: 'triangle', dur: 0.35, vol: 0.08, delay: 0.2 + i * 0.1 })); break;
     }
   },
