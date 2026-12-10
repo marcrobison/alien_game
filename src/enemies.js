@@ -20,6 +20,11 @@ const choirAngle = (t) => (t < 0.9 ? 0 : (t - 0.9) * 1.6);
 const UT_SEGS = 14, UT_DEPTH = -6;
 // THE OVERCAST: where its four engines hang (ship-local x, y, z)
 const OC_PODS = [[7, -2.5, 4.5], [-7, -2.5, 4.5], [7, -2.5, -4.5], [-7, -2.5, -4.5]];
+// ...the system each one powers (shoot it out and that attack stops), and its name in the HUD
+const OC_SYS = ['gun', 'light', 'bombs', 'missiles'];
+const OC_SYS_NAME = { gun: 'its gun', light: 'the searchlight', bombs: 'the bomb bay', missiles: 'the missile racks' };
+// ...how high its middle rests once crashed (the envelope on the street), and how long the fall takes
+const OC_WRECK_Y = 3.9, OC_FALL = 2.6;
 // ...its hull as a solid, in its body's frame: the gas envelope's semi-axes, the gondola slung under
 // it (a box from y0 to y1), how far out over the envelope's top (s: 0 the crest .. 1 its widest)
 // there's footing, and the hatches (x, z) its crew climbs out of when players board it
@@ -84,7 +89,7 @@ const WAVES = [
   { level: 3, name: 'Static', list: { soaker: 4, howler: 3, trooper: 4 }, hint: 'Shardjaw can reflect Lancer lasers with Shift. Soakers fly: Cinderskull can chase them.' },
   { level: 3, name: 'THE CHOIR', list: { choir: 1, soaker: 2 }, hint: 'Every drone is a sliver of its health. Velocirazor\'s Cyclone shreds the swarm, and the fist and twister take extra damage. Jump the scythe.' },
   { level: 4, name: 'Air Raid', list: { soaker: 5, lancer: 2, trooper: 4 }, hint: 'Climb or fly: rooftops are cover from the sky.' },
-  { level: 4, name: 'THE OVERCAST', list: { overcast: 1, trooper: 2 }, hint: 'Its hull shrugs off hits until you shoot out its four engines. Stay out of the searchlight.' },
+  { level: 4, name: 'THE OVERCAST', list: { overcast: 1, trooper: 2 }, hint: 'Nothing gets through its hull. Shoot out its four engines, each one kills an attack, and bring it down.' },
   { level: 5, name: 'Full Assault', list: { lancer: 3, howler: 3, trooper: 6, soaker: 3, skitter: 6 }, hint: 'Everything they have left.' },
   { level: 5, name: 'WARDEN Mk-IX', list: { boss: 1, trooper: 4, skitter: 6 }, rain: true, hint: 'The Syndicate\'s war machine. Topple it with Quadbrute\'s Earthbreaker.' },
 ];
@@ -544,9 +549,12 @@ export class Enemies {
     if (e.under) { if (e.type === 'undertow' && amt >= 15 && !o.silent) this.jam(e); return; }
     if (e.type === 'choir' && e.dense) amt *= 1.6;          // packed into a fist or a twister
     if (e.type === 'undertow' && e.act?.kind === 'jam') amt *= 1.5;
-    if (e.type === 'overcast' && e.podsUp > 0) {            // armoured hull while its engines run
-      amt *= 0.25;
-      if (!o.silent && e.t - (e.armorMsg ?? -99) > 8) { e.armorMsg = e.t; say('toast', 'The hull shrugs it off: shoot out the engines!', 1.6); }
+    if (e.type === 'overcast' && !e.ocPhase) {                // in the air its hull can't be hurt at all
+      if (!o.silent) {
+        G.fx.sparks(this.center(e, _v), 0x9ab0c8, 4, 4);
+        if (e.t - (e.armorMsg ?? -99) > 8) { e.armorMsg = e.t; say('toast', 'The hull is armoured: shoot out its engines to bring it down!', 1.8); }
+      }
+      return;
     }
     if (e.boss) { if (o.stun) o.stun *= 0.15; if (o.knock) o.knock = o.knock.clone ? o.knock.clone().multiplyScalar(0.04) : o.knock; }
     // everything the player's alien does to robots charges the ultimate (not the ultimate itself)
@@ -1577,24 +1585,38 @@ export class Enemies {
     say('toast', 'The Undertow is jammed in the street! Hit it!', 1.6);
   }
 
-  // THE OVERCAST: an airship circling high over the player. Its hull takes a quarter damage while
-  // any of its four engines (separate 'engine' robots) still run; with all of them shot out it
-  // sinks low enough to punch. A searchlight hunts the player: stay in it too long and it drops
-  // troopers and missiles on you. Every so often it lines up a bombing run.
+  // THE OVERCAST: an airship circling high over the player. In the air its hull can't be hurt: the
+  // way to bring it down is its four engines (separate 'engine' robots). Each powers one of its
+  // attacks (OC_SYS: the gun, the searchlight, the bomb bay, the engines' own missiles), which dies
+  // with it, and each one lost leaves it lower, slower and listing toward the gap. The last one
+  // sends it nose first into the street (e.ocPhase 'crash'), where the wreck takes full damage while
+  // its crew pours out ('wreck'). The searchlight hunts the player: stay in it too long and it
+  // drops troopers and missiles on you. Every so often it lines up a bombing run.
   ocThink(e, dt, dist, pc) {
     const P = G.player, W = G.world;
     if (!e.pods) {
-      e.pods = OC_PODS.map(([x, y, z]) => {
+      e.pods = OC_PODS.map(([x, y, z], i) => {
         const p = this.spawn('engine', e.pos.x, e.pos.z);
-        p.ship = e.id; p.slot = [x, y, z];
+        p.ship = e.id; p.slot = [x, y, z]; p.sys = OC_SYS[i];
         this.podPlace(p, e);
         return p;
       });
       e.hd = e.yaw; e.orbitDir = e.strafe; e.spot = new V3(P.pos.x, 0, P.pos.z); e.heat = 0; e.spotCd = 4; e.gunT = 3; e.runT = rand(7, 10);
+      e.lost = 0; // (bit i: engine i is gone)
     }
+    if (e.ocPhase) return this.ocDown(e, dt);
     const up = e.pods.filter((p) => !p.dead).length;
-    if (e.podsUp != null && up < e.podsUp) say('toast', up ? `Engine down! ${up} to go` : 'Engines out! The Overcast is sinking: hit the hull!', 2);
+    e.pods.forEach((p, i) => {
+      if (!p.dead || e.lost & (1 << i)) return;
+      e.lost |= 1 << i;
+      if (up) say('toast', `Engine down: ${OC_SYS_NAME[p.sys]} goes dead! ${up} to go`, 2.2);
+    });
     e.podsUp = up;
+    if (!up) return this.ocCrash(e);
+    const has = (s) => e.pods.some((p) => p.sys === s && !p.dead);
+    if (!has('light')) { e.spot = null; e.heat = 0; }
+    if (!has('gun')) e.burst = 0;
+    if (!has('bombs') && e.act?.kind === 'run') { e.act = null; }
     // players up on its top: the searchlight and the gun can't see them there, so its crew climbs
     // out of the hatches to deal with them (they stand and ride on the hull like the players do),
     // and the engines fire at them three times as often (podThink)
@@ -1628,13 +1650,16 @@ export class Enemies {
     this.ocFly(e, up, dt);
 
     // the searchlight creeps after the player; too long in it and they're spotted
-    const sp = e.spot, to = _a.set(P.pos.x - sp.x, 0, P.pos.z - sp.z), d = to.length();
-    if (d > 0.01) sp.addScaledVector(to, Math.min(d, (up ? 8 : 6) * dt) / d);
+    const sp = e.spot;
+    if (sp) {
+    const to = _a.set(P.pos.x - sp.x, 0, P.pos.z - sp.z), d = to.length();
+    if (d > 0.01) sp.addScaledVector(to, Math.min(d, 8 * dt) / d);
     const off = _b.set(sp.x - e.pos.x, 0, sp.z - e.pos.z);
     if (off.length() > 40) { off.setLength(40); sp.set(e.pos.x + off.x, 0, e.pos.z + off.z); }
     e.heat = clamp(e.heat + (d < 4.2 && !P.down && !onTop ? dt : -dt * 0.6), 0, 1.2);
     e.spotCd -= dt;
-    if (e.heat >= 1.2 && e.spotCd <= 0) {
+    }
+    if (sp && e.heat >= 1.2 && e.spotCd <= 0) {
       e.spotCd = 11; e.heat = 0;
       say('toast', 'SPOTTED! The Overcast drops troopers!', 1.6);
       G.audio.play('laserCharge', 0.2);
@@ -1644,7 +1669,7 @@ export class Enemies {
         t.pos.y = e.pos.y - 5;
       }
       const from = e.P.bay.localToWorld(new V3());
-      for (let k = 0; k < 4; k++) this.fireMissile(e, from.clone().add(new V3(rand(-1, 1), 0, rand(-1, 1))));
+      if (has('missiles')) for (let k = 0; k < 4; k++) this.fireMissile(e, from.clone().add(new V3(rand(-1, 1), 0, rand(-1, 1))));
     }
 
     // the gondola's gun
@@ -1654,12 +1679,12 @@ export class Enemies {
     } else {
       e.gunT -= dt;
       const m = e.P.muzzle.getWorldPosition(_c);
-      if (e.gunT <= 0 && !onTop && pc.distanceTo(m) < 60 && !W.lineBlocked(m, pc)) { e.burst = 5; e.burstT = 0; e.gunT = rand(2.6, 4) * (up ? 1 : 0.7); }
+      if (e.gunT <= 0 && has('gun') && !onTop && pc.distanceTo(m) < 60 && !W.lineBlocked(m, pc)) { e.burst = 5; e.burstT = 0; e.gunT = rand(2.6, 4); }
     }
 
     // bombing run: fly over where the player was and lay a line of bombs
     e.runT -= dt;
-    if (!a && e.runT <= 0 && !onTop) {
+    if (!a && e.runT <= 0 && !onTop && has('bombs')) {
       e.act = { kind: 'run', t: 0, at: new V3(P.pos.x, 0, P.pos.z), n: 0, next: 0 };
       say('toast', 'The Overcast lines up a bombing run!', 1.4);
     }
@@ -1676,7 +1701,64 @@ export class Enemies {
       }
       if (a.n >= 14 || a.t > 14) { e.act = null; e.runT = rand(9, 13); }
     }
-    e.xs = [sp.x, sp.z, e.heat];
+    this.ocXs(e);
+  }
+  // what a co-op guest's stand-in needs to draw it: the searchlight (or none), which engines are
+  // gone (for the list and the smoke), and its phase and fall (0 .. 1)
+  ocXs(e) {
+    const sp = e.spot;
+    e.xs = [sp ? 1 : 0, sp?.x ?? 0, sp?.z ?? 0, e.heat || 0, e.lost || 0, e.ocPhase === 'crash' ? 1 : e.ocPhase === 'wreck' ? 2 : 0, e.fall || 0];
+  }
+
+  // The last engine is gone: it noses over into the nearest open street ahead.
+  ocCrash(e) {
+    e.ocPhase = 'crash'; e.act = null; e.spot = null; e.heat = 0; e.burst = 0; e.fall = 0;
+    const land = new V3(e.pos.x + Math.sin(e.hd) * 14, 0, e.pos.z + Math.cos(e.hd) * 14);
+    this.utOpen(land, 8);
+    e.crash = { t: 0, from: e.pos.clone(), land };
+    say('toast', 'ENGINES OUT! The Overcast is going down!', 2.2);
+    G.audio.play('bossRoar', 0.2);
+    this.ocXs(e);
+  }
+  // falling, then lying in the street: there it takes full damage, and its crew climbs out to fight
+  ocDown(e, dt) {
+    const c = e.crash;
+    if (e.ocPhase === 'crash') {
+      c.t += dt;
+      const k = clamp(c.t / OC_FALL, 0, 1);
+      e.fall = k;
+      e.pos.x = lerp(c.from.x, c.land.x, ease(k)); e.pos.z = lerp(c.from.z, c.land.z, ease(k));
+      e.pos.y = lerp(c.from.y, OC_WRECK_Y, k * k);
+      if (Math.random() < 0.5) G.fx.explosion(this.center(e, _v).add(_a.set(rand(-4, 4), rand(-2, 2), rand(-8, 8))), 0.6);
+      if (k >= 1) {
+        // impact: a crater, a shock that throws anyone close, and the hull cracked open
+        e.ocPhase = 'wreck'; e.crewT = 2.5;
+        const g = e.pos.clone().setY(0.2);
+        G.fx.explosion(g, 3); G.fx.shake(1.6); G.audio.play('explode');
+        G.fx.debris(g, 0x2a2c33, 60, 14); G.fx.dust(g, 50, 6, 0x6a5a44);
+        G.fx.decal('crater', g.x, g.z, 14, 60);
+        for (let n = 0; n < 5; n++) setTimeout(() => G.fx.explosion(g.clone().add(new V3(rand(-6, 6), rand(1, 4), rand(-10, 10))), 1.4), n * 120);
+        const me = G.me ?? G.player;
+        if (!me.down && Math.hypot(me.pos.x - g.x, me.pos.z - g.z) < 14 && me.pos.y < 8) { me.hurt(30, 'explosion'); me.vel.y = 12; me.onGround = false; }
+        e.hp = Math.max(1, e.hp - e.maxHp * 0.25);
+        e.hitFlash = 0.2;
+        say('banner', 'IT\'S DOWN', 'Smash the wreck!', 2.2, '#ffb03a');
+      }
+    } else {
+      // the crew climbs out of the wreck, a couple at a time
+      e.crewT -= dt;
+      if (e.crewT <= 0) {
+        e.crewT = 7;
+        const n = Math.min(2, 6 - this.list.filter((o) => o.type === 'trooper').length);
+        for (let q = 0; q < n; q++) {
+          const s = q ? -1 : 1, x = e.pos.x + Math.cos(e.yaw) * 7 * s, z = e.pos.z - Math.sin(e.yaw) * 7 * s;
+          const t = this.spawn('trooper', x, z);
+          G.fx.emit('add', t.pos.clone().setY(1), { count: 14, color: 0xffd070, spread: 2.5, up: 3, life: [0.2, 0.5], size: [0.15, 0.3], intensity: 2 });
+        }
+        if (n > 0) say('toast', 'Its crew climbs out of the wreck!', 1.2);
+      }
+    }
+    this.ocXs(e);
   }
   // an engine rides on its airship (and goes down with it), firing the odd missile
   podThink(e, dt, dist) {
@@ -1684,7 +1766,9 @@ export class Enemies {
     if (!s || s.dead) { this.kill(e); return; }
     this.podPlace(e, s);
     e.mslT = (e.mslT ?? rand(5, 9)) - dt * (s.boarded ? 3 : 1); // (players on the deck: flat out)
-    if (e.mslT <= 0) {
+    // (only while the missile racks' engine still runs)
+    if (e.mslT <= 0 && !s.pods?.some((p) => p.sys === 'missiles' && !p.dead)) e.mslT = 2;
+    else if (e.mslT <= 0) {
       e.mslT = rand(7, 11);
       if (dist < 70) { this.fireMissile(e, e.pos.clone().setY(e.pos.y - 0.6)); G.audio.play('whoosh', 0.1); }
     }
@@ -1738,7 +1822,8 @@ export class Enemies {
       if (!hit && b.h + F.clear <= ceil) for (let d = 12; d <= 30 && !hit; d += 6) hit = rectGap(b, e.pos.x + sx * d, e.pos.z + sz * d) < F.r;
       if (hit) roof = b.h;
     }
-    const tgt = Math.min(Math.max(F.alt[i] + Math.sin(e.t * 0.6) * 0.8, roof + F.clear), ceil);
+    const alt = up ? F.alt[0] - (4 - up) * 3.5 : F.alt[1]; // (lower with each engine lost)
+    const tgt = Math.min(Math.max(alt + Math.sin(e.t * 0.6) * 0.8, roof + F.clear), ceil);
     e.pos.y = tgt > e.pos.y ? Math.min(tgt, e.pos.y + F.climb[i] * dt) : damp(e.pos.y, tgt, 0.5, dt);
     const bot = e.pos.y - F.clear + 0.3;
     for (const k of F.ring) {
@@ -2050,14 +2135,33 @@ export class Enemies {
     for (; k < segs.length; k++) segs[k].visible = false;
   }
 
-  // the Overcast: nose down and listing as it loses engines, its searchlight beam on the street
+  // the Overcast: listing toward each engine it has lost (smoke pouring from the empty pylons), nose
+  // first into the street when the last goes, and its searchlight beam on the street
   animOvercast(e, dt) {
     const P = e.P;
-    const up = this.list.filter((o) => o.type === 'engine' && !o.dead).length;
-    if (e.net && e.xs) { e.spot = e.spot || new V3(); e.spot.set(e.xs[0], 0, e.xs[1]); e.heat = e.xs[2]; }
-    P.rear = up ? 0 : -0.12;
-    e.root.rotation.z = Math.sin(e.t * 0.5) * 0.03 + (4 - up) * 0.02;
-    if (!up && Math.random() < 0.4) G.fx.smoke(e.body.localToWorld(_a.set(rand(-3, 3), 1, rand(-6, 6))), 1, 0x2a2a2a, 2);
+    // (a co-op guest's stand-in: from the host's e.xs, see ocXs)
+    let lost = e.lost || 0, phase = e.ocPhase === 'crash' ? 1 : e.ocPhase === 'wreck' ? 2 : 0, fall = e.fall || 0;
+    if (e.net && e.xs) {
+      const x = e.xs;
+      if (x[0]) { e.spot = e.spot || new V3(); e.spot.set(x[1], 0, x[2]); e.heat = x[3]; } else e.spot = null;
+      lost = x[4] | 0; phase = x[5] | 0; fall = x[6] || 0;
+    }
+    // the list: down on the side (and end) whose engines are gone
+    let side = 0, end = 0;
+    OC_PODS.forEach(([x, , z], i) => { if (lost & (1 << i)) { side += Math.sign(x); end += Math.sign(z); } });
+    let pitch = -0.06 * end, roll = -0.07 * side;
+    if (phase) { pitch = lerp(pitch, -0.45, ease(phase === 2 ? 1 : fall)); roll *= 1.5; }
+    if (phase === 2) pitch = -0.16; // (settled: its nose dug into the street)
+    if (!e.net) P.rear = pitch; // (sent to guests with the rest of its pose)
+    e.roll = damp(e.roll || 0, roll, 2, dt);
+    e.root.rotation.z = Math.sin(e.t * 0.5) * 0.03 * (phase === 2 ? 0 : 1) + e.roll;
+    // smoke from each empty pylon; the whole hull burns once it's falling or down
+    OC_PODS.forEach(([x, y, z], i) => {
+      if (!(lost & (1 << i)) || Math.random() > 0.5) return;
+      G.fx.smoke(e.body.localToWorld(_a.set(x * 0.8, y, z)), 1, 0x222222, 2.2);
+      if (Math.random() < 0.3) G.fx.sparks(e.body.localToWorld(_a.set(x * 0.8, y, z)), 0xff8a3a, 3, 4);
+    });
+    if (phase && Math.random() < 0.7) G.fx.smoke(e.body.localToWorld(_a.set(rand(-3, 3), rand(0, 3), rand(-8, 8))), 1, 0x1e1e1e, 3);
     P.beam.visible = P.disc.visible = !!e.spot;
     if (!e.spot) return;
     e.root.updateMatrixWorld();
@@ -2175,6 +2279,14 @@ class Waves {
     const boss = this.en.list.find((e) => e.bossName);
     const inLevel = WAVES.filter((q) => q.level === w.level), k = inLevel.indexOf(w) + 1;
     G.hud.setWave(`LEVEL ${w.level + 1} · ${LEVELS[w.level].name} · ${k}/${inLevel.length}`,
-      this.state === 'clear' ? 'Next wave incoming…' : boss ? `${boss.bossName} ${Math.ceil(boss.hp / boss.maxHp * 100)}% · ${left - 1} others` : `${w.name} · ${left} robot${left === 1 ? '' : 's'} left`);
+      this.state === 'clear' ? 'Next wave incoming…' : boss ? this.bossLine(boss, left) : `${w.name} · ${left} robot${left === 1 ? '' : 's'} left`);
+  }
+  // (the Overcast in the air: its health doesn't move, so count down its engines instead)
+  bossLine(b, left) {
+    if (b.type === 'overcast' && !b.ocPhase && b.podsUp != null) {
+      const n = b.podsUp;
+      return `${b.bossName} · ${n} engine${n === 1 ? '' : 's'} left · ${left - 1 - n} others`;
+    }
+    return `${b.bossName} ${Math.ceil(b.hp / b.maxHp * 100)}% · ${left - 1} others`;
   }
 }
