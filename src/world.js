@@ -32,12 +32,22 @@ function carGeometries() {
   };
 }
 
-export const ROADS = [-60, 0, 60];
+// A 5x5 grid of roads 60 m apart; the outermost blocks run 60 m past the last road to the city's
+// edge. Everything below (blocks, props, spawns, bounds) derives from these.
+export const ROADS = [-120, -60, 0, 60, 120];
 export const ROAD_HALF = 7;
-export const EDGE = 118;
-const SPANS = [[-120, -67], [-53, -7], [7, 53], [67, 120]];
-export const PARK = { minX: 7, maxX: 53, minZ: 7, maxZ: 53 };
-export const PLAZA = { minX: -53, maxX: -7, minZ: -53, maxZ: -7 };
+const CITY = ROADS[ROADS.length - 1] + 60;   // where the outer blocks end
+export const EDGE = CITY - 2;                // how far anything may go
+// block extents between (and beyond) the roads, on either axis
+export const SPANS = [[-CITY, ROADS[0] - ROAD_HALF], ...ROADS.slice(1).map((r, i) => [ROADS[i] + ROAD_HALF, r - ROAD_HALF]), [ROADS[ROADS.length - 1] + ROAD_HALF, CITY]];
+const blk = (i, j) => ({ minX: SPANS[i][0], maxX: SPANS[i][1], minZ: SPANS[j][0], maxZ: SPANS[j][1] });
+export const PARK = blk(3, 3);               // the pond park, just off the centre
+export const PLAZA = blk(2, 2);
+export const PARK2 = blk(1, 4);              // a wooded park with a monument, out west
+export const LOT = blk(4, 1);                // a parking lot
+export const YARD = blk(1, 1);               // a gravel construction yard
+export const PARKS = [PARK, PARK2];
+const DOWNTOWN = [blk(4, 3), blk(4, 4)];     // the tall towers
 export const POND = { x: 30, z: 30, r: 7.5 };
 export const GRAVEL = { minX: -51, maxX: -37, minZ: -25, maxZ: -9 };
 
@@ -48,8 +58,20 @@ function twoSided(g) {
   return mergeGeometries([g, b]);
 }
 const inRect = (x, z, r, m = 0) => x >= r.minX - m && x <= r.maxX + m && z >= r.minZ - m && z <= r.maxZ + m;
+const inPark = (x, z, m = 0) => PARKS.some((p) => inRect(x, z, p, m));
+// a box's faces (from toNonIndexed, so group ranges are vertex ranges) as one geometry
+function pickFaces(g, groups) {
+  const out = new THREE.BufferGeometry();
+  for (const k of ['position', 'normal', 'uv']) {
+    const a = g.attributes[k], n = a.itemSize, arr = [];
+    for (const q of groups) arr.push(...a.array.subarray(q.start * n, (q.start + q.count) * n));
+    out.setAttribute(k, new THREE.Float32BufferAttribute(arr, n));
+  }
+  return out;
+}
 const nearRoad = (v) => ROADS.some((r) => Math.abs(v - r) < ROAD_HALF + 2);
 const _tv = new V3();
+const CAR_COLORS = [0xc0392b, 0x2e86de, 0xf1c40f, 0xecf0f1, 0x27ae60, 0x8e44ad, 0x34495e, 0xe67e22, 0x16a085];
 
 export class World {
   constructor(scene) {
@@ -77,10 +99,12 @@ export class World {
     const S = this.scene;
     // Ground (asphalt): albedo + normal + roughness with glossy puddles
     const A = asphaltSet();
-    for (const t of [A.map, A.normalMap, A.roughnessMap]) t.repeat.set(30, 30);
+    // (out past the skyline ring, so the street never ends in view: 20 m per texture tile)
+    const GS = 1000;
+    for (const t of [A.map, A.normalMap, A.roughnessMap]) t.repeat.set(GS / 20, GS / 20);
     this.asphaltMat = new THREE.MeshStandardMaterial({ map: A.map, normalMap: A.normalMap, roughnessMap: A.roughnessMap, roughness: 1, normalScale: new THREE.Vector2(0.55, 0.55), envMapIntensity: 1.2 });
     this.asphalt = A;
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(600, 600).rotateX(-Math.PI / 2), this.asphaltMat);
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(GS, GS).rotateX(-Math.PI / 2), this.asphaltMat);
     ground.receiveShadow = true;
     S.add(ground);
 
@@ -90,7 +114,7 @@ export class World {
     const dashMat = new THREE.MeshStandardMaterial({ color: 0xffffff, map: paintTex, roughness: 0.55, polygonOffset: true, polygonOffsetFactor: -1 });
     const dashes = [];
     for (const r of ROADS) {
-      for (let t = -118; t < 118; t += 7) {
+      for (let t = -EDGE; t < EDGE; t += 7) {
         if (ROADS.some((q) => Math.abs(t - q) < ROAD_HALF + 1)) continue;
         dashes.push([r, t, 0], [t, r, Math.PI / 2]);
       }
@@ -124,17 +148,24 @@ export class World {
     const slabMat = new THREE.MeshStandardMaterial({ map: SW.map, normalMap: SW.normalMap, roughnessMap: SW.roughnessMap, roughness: 1 });
     const grassMat = new THREE.MeshStandardMaterial({ map: GR.map, normalMap: GR.normalMap, roughness: 0.95, color: 0xdddddd });
     this.curbMat = new THREE.MeshStandardMaterial({ map: SW.map, normalMap: SW.normalMap, roughness: 0.75, color: 0xb8b6b0 });
-    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+    const N = SPANS.length;
+    for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) {
       const [x0, x1] = SPANS[i], [z0, z1] = SPANS[j];
-      const isPark = i === 2 && j === 2;
+      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+      const isPark = inPark(cx, cz);
       const w = x1 - x0, d = z1 - z0;
       const slab = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(w, 0.05, d), w, 0.05, d, isPark ? 6 : 4), isPark ? grassMat : slabMat);
-      slab.position.set((x0 + x1) / 2, 0.025, (z0 + z1) / 2);
+      slab.position.set(cx, 0.025, cz);
       slab.receiveShadow = true;
       this.addStatic(slab);
       this.addCurbs(x0, x1, z0, z1);
-      if (isPark || (i === 1 && j === 1)) continue;
-      this.fillBlock(x0, x1, z0, z1, i === 0 || i === 3 || j === 0 || j === 3);
+      if (isPark || [PLAZA, LOT, YARD].some((r) => inRect(cx, cz, r))) continue;
+      // the outer ring frames the city with tall blocks; the four round the middle stay low and
+      // open; downtown towers; the rest a mix
+      const kind = i === 0 || j === 0 || i === N - 1 || j === N - 1 ? 'outer'
+        : DOWNTOWN.some((r) => inRect(cx, cz, r)) ? 'downtown'
+        : (i === 2 || i === 3) && (j === 2 || j === 3) ? 'inner' : 'mid';
+      this.fillBlock(x0, x1, z0, z1, kind);
     }
     this.addSkyline();
     this.addTrafficLights();
@@ -153,6 +184,8 @@ export class World {
     const statue = new THREE.Mesh(new THREE.IcosahedronGeometry(1.4, 0), new THREE.MeshStandardMaterial({ color: 0x5e8a7a, metalness: 0.6, roughness: 0.35, flatShading: true }));
     statue.position.set(-30, 5.4, -30); statue.castShadow = true; S.add(statue);
 
+    this.buildLot();
+    this.buildYard();
     this.buildPark();
     this.buildProps();
     this.mergeStatic();
@@ -215,20 +248,34 @@ export class World {
     this.awnings = [0, 120, 200, 350].map((h) => new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(h / 360, 0.55, 0.3), roughness: 0.85, side: THREE.DoubleSide }));
   }
 
-  fillBlock(x0, x1, z0, z1, outer) {
+  // kind: 'outer' (tall, framing the city), 'inner' (low, round the middle), 'mid' (a mix, some
+  // rows of narrow low-rises) or 'downtown' (towers)
+  fillBlock(x0, x1, z0, z1, kind) {
     this.initFacades();
     const inset = 2.5, gap = 5;
     const ix0 = x0 + inset, ix1 = x1 - inset, iz0 = z0 + inset, iz1 = z1 - inset;
     const mx = (ix0 + ix1) / 2 + rand(-4, 4), mz = (iz0 + iz1) / 2 + rand(-4, 4);
-    const lots = [[ix0, mx - gap / 2, iz0, mz - gap / 2], [mx + gap / 2, ix1, iz0, mz - gap / 2], [ix0, mx - gap / 2, mz + gap / 2, iz1], [mx + gap / 2, ix1, mz + gap / 2, iz1]];
-    if (!outer && Math.random() < 0.25) {
-      this.addSnapped(ix0 + 2, ix1 - 2, iz0 + 2, iz1 - 2, rand(30, 48));
+    const one = { inner: 0.25, mid: 0.2, downtown: 0.35, outer: 0 }[kind];
+    if (Math.random() < one) {
+      this.addSnapped(ix0 + 2, ix1 - 2, iz0 + 2, iz1 - 2, kind === 'downtown' ? rand(56, 76) : rand(30, 48));
       return;
     }
+    if (kind === 'mid' && Math.random() < 0.35) {
+      // two rows of three narrow low-rises either side of a back alley
+      const alongX = Math.random() < 0.5, [a0, a1, b0, b1] = alongX ? [ix0, ix1, iz0, iz1] : [iz0, iz1, ix0, ix1];
+      const m = (b0 + b1) / 2, step = (a1 - a0 + gap) / 3;
+      for (let k = 0; k < 3; k++) for (const [c0, c1] of [[b0, m - gap / 2], [m + gap / 2, b1]]) {
+        const s0 = a0 + k * step, s1 = s0 + step - gap;
+        if (alongX) this.addSnapped(s0, s1, c0, c1, rand(8, 20)); else this.addSnapped(c0, c1, s0, s1, rand(8, 20));
+      }
+      return;
+    }
+    const lots = [[ix0, mx - gap / 2, iz0, mz - gap / 2], [mx + gap / 2, ix1, iz0, mz - gap / 2], [ix0, mx - gap / 2, mz + gap / 2, iz1], [mx + gap / 2, ix1, mz + gap / 2, iz1]];
+    const hr = { outer: [24, 62], inner: [10, 34], mid: [12, 44], downtown: [36, 72] }[kind];
     let empty = 0;
     for (const [a, b, c, d] of lots) {
-      if (empty < 1 && Math.random() < 0.18) { empty++; this.addAlleyStuff(a, b, c, d); continue; }
-      this.addSnapped(a, b, c, d, outer ? rand(24, 62) : rand(10, 34));
+      if (empty < 1 && kind !== 'downtown' && Math.random() < 0.18) { empty++; this.addAlleyStuff(a, b, c, d); continue; }
+      this.addSnapped(a, b, c, d, rand(hr[0], hr[1]));
     }
   }
   // Snap footprint and height to the 4 m facade bay so windows never get cut.
@@ -246,7 +293,17 @@ export class World {
     const mesh = new THREE.Mesh(geo, mats);
     mesh.position.set((minX + maxX) / 2, h / 2, (minZ + maxZ) / 2);
     mesh.castShadow = true; mesh.receiveShadow = true;
-    this.scene.add(mesh);
+    // Baked into the static batch (one draw per facade material for the whole city, instead of
+    // six per building); b.mesh stays as a placed but unrendered reference.
+    if (plain) this.addStatic(mesh);
+    else {
+      const g = geo.toNonIndexed();
+      for (const [m, keep] of [[sideMat, (q) => q.materialIndex !== 2 && q.materialIndex !== 3], [this.roofMat, (q) => q.materialIndex === 2]]) {
+        const part = new THREE.Mesh(pickFaces(g, g.groups.filter(keep)), m);
+        part.position.copy(mesh.position); part.castShadow = true; part.receiveShadow = true;
+        this.addStatic(part);
+      }
+    }
     const b = { minX, maxX, minZ, maxZ, h, mesh };
     this.buildings.push(b);
     if (!plain) {
@@ -327,8 +384,8 @@ export class World {
   // Distant city ring: no collision, no shadows, fades into the haze.
   addSkyline() {
     this.initFacades();
-    for (let k = 0; k < 90; k++) {
-      const a = (k / 90) * Math.PI * 2 + rand(-0.02, 0.02), r = rand(150, 250);
+    for (let k = 0; k < 130; k++) {
+      const a = (k / 130) * Math.PI * 2 + rand(-0.015, 0.015), r = rand(CITY + 50, CITY + 150);
       const w = randInt(3, 7) * 4, d = randInt(3, 7) * 4, h = randInt(8, 30) * 4;
       const m = new THREE.Mesh(boxWorldUV(new THREE.BoxGeometry(w, h, d), w, h, d, 16), pick(this.facades));
       m.position.set(Math.cos(a) * r, h / 2, Math.sin(a) * r);
@@ -345,7 +402,7 @@ export class World {
     for (const rx of ROADS) for (const rz of ROADS) {
       for (const [sx, sz] of [[1, -1], [-1, 1]]) {
         const x = rx + sx * (ROAD_HALF + 1.2), z = rz + sz * (ROAD_HALF + 1.2);
-        if (inRect(x, z, PARK)) continue;
+        if (inPark(x, z)) continue;
         const part = this.poleProp(x, z, 'signal', 5.6, 7);
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.6, 8), metal);
         pole.position.set(x, 2.8, z); pole.castShadow = true; part(pole);
@@ -396,6 +453,53 @@ export class World {
     this.scene.add(g);
     this.buildings.push({ minX: x - 1.2, maxX: x + 1.2, minZ: z - 0.75, maxZ: z + 0.75, h: 1.3, mesh: g, small: true });
     if (burning) this.addFire(new V3(x, 1.3, z), 1, 1.2, null);
+  }
+
+  // A parking lot: an asphalt apron with painted bays, two rows of parked cars (all grabbable,
+  // throwable, burnable) and an attendant's booth.
+  buildLot() {
+    const L = LOT, w = L.maxX - L.minX - 2, d = L.maxZ - L.minZ - 2, cx = (L.minX + L.maxX) / 2, cz = (L.minZ + L.maxZ) / 2;
+    const A = this.asphalt, cl = (t) => { const c = t.clone(); c.repeat.set(w / 20, d / 20); c.needsUpdate = true; return c; };
+    const pave = new THREE.Mesh(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2),
+      new THREE.MeshStandardMaterial({ map: cl(A.map), normalMap: cl(A.normalMap), roughnessMap: cl(A.roughnessMap), roughness: 1, color: 0xbcbcbc }));
+    pave.position.set(cx, 0.052, cz); pave.receiveShadow = true;
+    this.addStatic(pave);
+    const lineMat = new THREE.MeshStandardMaterial({ color: 0xe8e8e2, roughness: 0.6, polygonOffset: true, polygonOffsetFactor: -1 });
+    const lineGeo = new THREE.PlaneGeometry(0.15, 5).rotateX(-Math.PI / 2);
+    const rows = [cz - 11, cz + 11], bay = 3.6, n = 9, x0 = cx - (n * bay) / 2;
+    for (const rz of rows) {
+      for (let k = 0; k <= n; k++) {
+        const l = new THREE.Mesh(lineGeo, lineMat); l.position.set(x0 + k * bay, 0.06, rz); l.receiveShadow = true;
+        this.addStatic(l);
+      }
+      for (let k = 0; k < n; k++) if (Math.random() < 0.45) this.addCar(x0 + (k + 0.5) * bay, rz, Math.random() < 0.5 ? 0 : Math.PI, pick(CAR_COLORS));
+    }
+    // the attendant's booth, in the corner by the outer road
+    this.addBuilding(L.maxX - 7, L.maxX - 3.5, L.minZ + 3, L.minZ + 6.5, 3, new THREE.MeshStandardMaterial({ color: 0xd8c9a0, roughness: 0.7 }), true);
+  }
+
+  // A construction yard: loose gravel (no grip for Velocirazor), stacks of crates to climb and
+  // hide behind, skips and a fence of barricades.
+  buildYard() {
+    const Y = YARD, cx = (Y.minX + Y.maxX) / 2, cz = (Y.minZ + Y.maxZ) / 2, w = Y.maxX - Y.minX - 2, d = Y.maxZ - Y.minZ - 2;
+    const tex = noiseTex('#6e6458', ['#8a7e6c', '#4e4840', '#a29682', '#3e3a34'], 9000, 256, 0.9);
+    tex.repeat.set(w / 12, d / 12);
+    const gravel = new THREE.Mesh(new THREE.PlaneGeometry(w, d).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: tex, roughness: 1 }));
+    gravel.position.set(cx, 0.055, cz); gravel.receiveShadow = true;
+    this.addStatic(gravel);
+    const crate = new THREE.MeshStandardMaterial({ map: noiseTex('#8a6a42', ['#6a4e2e', '#a8885a', '#4a3620'], 2500, 128, 0.6), roughness: 0.85 });
+    const skips = [[Y.maxX - 5, Y.maxZ - 4], [Y.minX + 5, Y.maxZ - 4]];
+    for (const [x, z] of skips) this.addDumpster(x, z, false);
+    const placed = skips.map(([x, z]) => ({ x, z, sx: 2.4, sz: 1.5 }));
+    for (let tries = 0; placed.length < 11 && tries < 200; tries++) {
+      const sx = pick([2.4, 4.8]), sz = pick([2.4, 4.8, 7.2]), h = pick([2.4, 2.4, 4.8]); // (under 6 m: no windows to shatter)
+      const x = rand(Y.minX + 4 + sx / 2, Y.maxX - 4 - sx / 2), z = rand(Y.minZ + 4 + sz / 2, Y.maxZ - 4 - sz / 2);
+      if (placed.some((p) => Math.abs(p.x - x) < (p.sx + sx) / 2 + 3 && Math.abs(p.z - z) < (p.sz + sz) / 2 + 3)) continue;
+      placed.push({ x, z, sx, sz });
+      this.addBuilding(x - sx / 2, x + sx / 2, z - sz / 2, z + sz / 2, h, crate, true);
+    }
+    // barricades along the two street sides, gaps left to get in
+    for (const t of [-15, -10, 10, 15]) { this.addBarrier(cx + t, Y.maxZ - 1.2, 0); this.addBarrier(Y.maxX - 1.2, cz + t, Math.PI / 2); }
   }
 
   buildPark() {
@@ -457,25 +561,41 @@ export class World {
       do { x = rand(PARK.minX + 3, PARK.maxX - 3); z = rand(PARK.minZ + 3, PARK.maxZ - 3); } while (Math.hypot(x - POND.x, z - POND.z) < POND.r + 4);
       addTree(x, z);
     }
+    // the west park: a stone monument on a low plinth (both solid: climb, stand, take cover) in a
+    // clearing, ringed by benches, with clumps of trees round the edges
+    const M2 = { x: (PARK2.minX + PARK2.maxX) / 2, z: (PARK2.minZ + PARK2.maxZ) / 2 };
+    const stone = new THREE.MeshStandardMaterial({ color: 0xa39d92, roughness: 0.75, map: this.curbMat.map, normalMap: this.curbMat.normalMap });
+    this.addBuilding(M2.x - 5, M2.x + 5, M2.z - 5, M2.z + 5, 0.8, stone, true);
+    this.addBuilding(M2.x - 1, M2.x + 1, M2.z - 1, M2.z + 1, 11, stone, true);
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(1.25, 2.2, 4).rotateY(Math.PI / 4), stone);
+    cap.position.set(M2.x, 12.1, M2.z); cap.castShadow = true; this.addStatic(cap);
+    for (let c = 0; c < 6; c++) {
+      const cx = rand(PARK2.minX + 6, PARK2.maxX - 6), cz = rand(PARK2.minZ + 6, PARK2.maxZ - 6);
+      if (Math.hypot(cx - M2.x, cz - M2.z) < 13) { c--; continue; }
+      for (let k = 0; k < 4; k++) {
+        const x = clamp(cx + rand(-4, 4), PARK2.minX + 2.5, PARK2.maxX - 2.5), z = clamp(cz + rand(-4, 4), PARK2.minZ + 2.5, PARK2.maxZ - 2.5);
+        if (Math.hypot(x - M2.x, z - M2.z) > 11 && !this.trees.some((t) => Math.hypot(t.x - x, t.z - z) < 2.6)) addTree(x, z);
+      }
+    }
     // street trees along sidewalks
-    for (const r of ROADS) for (let t = -112; t <= 112; t += 12.5) {
+    for (const r of ROADS) for (let t = -(EDGE - 6); t <= EDGE - 6; t += 12.5) {
       if (ROADS.some((q) => Math.abs(t - q) < 14)) continue;
       for (const [x, z] of [[r - ROAD_HALF - 2.2, t], [t, r + ROAD_HALF + 2.2]]) {
-        if (inRect(x, z, PARK, 1) || this.pointInBuilding(new V3(x, 1, z)) || Math.random() < 0.35) continue;
+        if (inPark(x, z, 1) || this.pointInBuilding(new V3(x, 1, z)) || Math.random() < 0.35) continue;
         addTree(x, z);
       }
     }
-    // Benches
+    // Benches: round the pond, and round the monument
     const benchMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2e, roughness: 0.8 });
-    for (let k = 0; k < 6; k++) {
-      const a = (k / 6) * Math.PI * 2;
+    for (const [c, n, rr] of [[POND, 6, POND.r + 3], [M2, 8, 8]]) for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2;
       const b = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.5, 0.6), benchMat);
-      b.position.set(POND.x + Math.cos(a) * (POND.r + 3), 0.4, POND.z + Math.sin(a) * (POND.r + 3));
+      b.position.set(c.x + Math.cos(a) * rr, 0.4, c.z + Math.sin(a) * rr);
       b.rotation.y = -a + Math.PI / 2; b.castShadow = true; this.addStatic(b);
     }
 
     // Grass tufts (instanced, recolourable: they brown near Cinderskull, flatten in Velocirazor's wake)
-    const N = 2600;
+    const N = 4200, N1 = 2600; // (the first N1 in the pond park, the rest in the west one)
     const quads = [0, 1, 2].map((k) => new THREE.PlaneGeometry(0.7, 0.55).translate(0, 0.27, 0).rotateY((k * Math.PI) / 3));
     const geo = twoSided(mergeGeometries(quads));
     { const n = geo.attributes.normal; for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0); }
@@ -486,7 +606,8 @@ export class World {
     const gr = this.grass;
     for (let i = 0; i < N; i++) {
       let x, z;
-      do { x = rand(PARK.minX + 0.5, PARK.maxX - 0.5); z = rand(PARK.minZ + 0.5, PARK.maxZ - 0.5); } while (Math.hypot(x - POND.x, z - POND.z) < POND.r + 0.8);
+      const P = i < N1 ? PARK : PARK2;
+      do { x = rand(P.minX + 0.5, P.maxX - 0.5); z = rand(P.minZ + 0.5, P.maxZ - 0.5); } while (Math.hypot(x - POND.x, z - POND.z) < POND.r + 0.8 || (Math.abs(x - M2.x) < 5.3 && Math.abs(z - M2.z) < 5.3));
       gr.x[i] = x; gr.z[i] = z; gr.s[i] = rand(0.7, 1.4); gr.ry[i] = rand(0, 6.28);
       gr.base.push(new THREE.Color().setHSL(rand(0.2, 0.28), rand(0.35, 0.5), rand(0.32, 0.45)));
       this.setTuft(i);
@@ -514,46 +635,52 @@ export class World {
     const poleMat = new THREE.MeshStandardMaterial({ color: 0x2c2f33, metalness: 0.8, roughness: 0.5, roughnessMap: wornRoughness(256, 0.5) });
     const lampMat = new THREE.MeshStandardMaterial({ color: 0xffe0a0, emissive: 0xffd08a, emissiveIntensity: 4 });
     const poleGeo = new THREE.CylinderGeometry(0.08, 0.12, 6, 6);
-    for (const r of ROADS) for (let t = -100; t <= 100; t += 25) {
+    const L0 = 25 * Math.floor(EDGE / 25) - 12.5; // (every 25 m, symmetric about the middle)
+    for (const r of ROADS) for (let t = -L0; t <= L0; t += 25) {
       if (ROADS.some((q) => Math.abs(t - q) < 12)) continue;
       for (const [x, z] of [[r + ROAD_HALF + 1, t], [t, r - ROAD_HALF - 1]]) {
-        if (inRect(x, z, PARK, 1)) continue;
+        if (inPark(x, z, 1)) continue;
         const part = this.poleProp(x, z, 'lamp', 6.1, 5);
         const p = new THREE.Mesh(poleGeo, poleMat); p.position.set(x, 3, z); p.castShadow = true; part(p);
         const h = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.18, 0.5), lampMat); h.position.set(x, 6.05, z); part(h);
       }
     }
 
+    // Steel barricades
+    const bars = [[-44, -30, 0], [-16, -30, 0], [-30, -44, 1], [-30, -16, 1], [-22, -22, 0], [-38, -38, 1], [-3.5, -35, 0], [3.5, -35, 0],
+      [-35, 56.5, 1], [-35, 63.5, 1], [56.5, 30, 0], [63.5, 30, 0], [22, -60 + 3.5, 1],
+      // checkpoints across the outer roads
+      [116.5, -150, 0], [123.5, -150, 0], [-150, 116.5, 1], [-150, 123.5, 1], [-123.5, 150, 0], [-116.5, 150, 0], [150, -123.5, 1]];
+    for (const [x, z, r] of bars) this.addBarrier(x, z, r ? Math.PI / 2 : 0);
+
     // Cars
-    const carColors = [0xc0392b, 0x2e86de, 0xf1c40f, 0xecf0f1, 0x27ae60, 0x8e44ad, 0x34495e, 0xe67e22, 0x16a085];
+    const carColors = CAR_COLORS;
     let tries = 0;
-    while (this.cars.length < 26 && tries++ < 400) {
-      const r = pick(ROADS), side = pick([-1, 1]), t = rand(-110, 110);
+    const want = this.cars.length + 38; // (on top of the ones in the parking lot)
+    while (this.cars.length < want && tries++ < 800) {
+      const r = pick(ROADS), side = pick([-1, 1]), t = rand(-(EDGE - 8), EDGE - 8);
       if (ROADS.some((q) => Math.abs(t - q) < 13)) continue;
       const alongZ = Math.random() < 0.5;
       const x = alongZ ? r + side * 4.8 : t, z = alongZ ? t : r + side * 4.8;
       if (Math.hypot(x, z - 20) < 14) continue;
       if (this.cars.some((c) => Math.hypot(c.pos.x - x, c.pos.z - z) < 7)) continue;
+      if (this.barriers.some((b) => Math.hypot(b.pos.x - x, b.pos.z - z) < 4.5)) continue;
       this.addCar(x, z, alongZ ? 0 : Math.PI / 2, pick(carColors));
     }
 
-    // Steel barricades
-    const bars = [[-44, -30, 0], [-16, -30, 0], [-30, -44, 1], [-30, -16, 1], [-22, -22, 0], [-38, -38, 1], [-3.5, -35, 0], [3.5, -35, 0],
-      [-35, 56.5, 1], [-35, 63.5, 1], [56.5, 30, 0], [63.5, 30, 0], [22, -60 + 3.5, 1]];
-    for (const [x, z, r] of bars) this.addBarrier(x, z, r ? Math.PI / 2 : 0);
-
-    // Fire hydrants on corners
-    const hydGeo = new THREE.CylinderGeometry(0.22, 0.26, 0.8, 10);
+    // Fire hydrants on corners (one mesh each: there are fifty)
     const hydMat = new THREE.MeshStandardMaterial({ color: 0xc7261f, roughness: 0.5, metalness: 0.3 });
-    const capGeo = new THREE.SphereGeometry(0.24, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
+    const hydGeo = mergeGeometries([
+      new THREE.CylinderGeometry(0.22, 0.26, 0.8, 10).translate(0, 0.4, 0),
+      new THREE.SphereGeometry(0.24, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2).translate(0, 0.8, 0),
+      new THREE.CylinderGeometry(0.08, 0.08, 0.7, 6).rotateZ(Math.PI / 2).translate(0, 0.55, 0),
+    ].map((g) => g.toNonIndexed()));
     for (const rx of ROADS) for (const rz of ROADS) {
       for (const [sx, sz] of [[1, 1], [-1, -1]]) {
         const x = rx + sx * (ROAD_HALF + 1.5), z = rz + sz * (ROAD_HALF + 1.5);
-        if (inRect(x, z, PARK)) continue;
+        if (inPark(x, z)) continue;
         const g = new THREE.Group();
-        const b = new THREE.Mesh(hydGeo, hydMat); b.position.y = 0.4; b.castShadow = true; g.add(b);
-        const c = new THREE.Mesh(capGeo, hydMat); c.position.y = 0.8; g.add(c);
-        const n = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.7, 6).rotateZ(Math.PI / 2), hydMat); n.position.y = 0.55; g.add(n);
+        const b = new THREE.Mesh(hydGeo, hydMat); b.castShadow = true; g.add(b);
         g.position.set(x, 0, z);
         S.add(g);
         this.hydrants.push({ pos: new V3(x, 0, z), group: g, burst: 0 });
@@ -638,7 +765,7 @@ export class World {
   }
 
   buildPapers() {
-    const N = 170;
+    const N = 300;
     const geo = new THREE.PlaneGeometry(0.32, 0.42);
     const mat = new THREE.MeshStandardMaterial({ color: 0xffffff, side: THREE.DoubleSide, roughness: 0.9 });
     const im = new THREE.InstancedMesh(geo, mat, N);
@@ -646,7 +773,7 @@ export class World {
     const P = this.papers;
     for (let i = 0; i < N; i++) {
       let x, z;
-      do { x = rand(-110, 110); z = rand(-110, 110); } while (!(nearRoad(x) || nearRoad(z) || inRect(x, z, PLAZA)) || this.pointInBuilding(new V3(x, 0.5, z)));
+      do { x = rand(-(EDGE - 8), EDGE - 8); z = rand(-(EDGE - 8), EDGE - 8); } while (!(nearRoad(x) || nearRoad(z) || inRect(x, z, PLAZA) || inRect(x, z, LOT)) || this.pointInBuilding(new V3(x, 0.5, z)));
       P.p.push(new V3(x, 0.08, z)); P.v.push(new V3()); P.r.push(new THREE.Euler(-Math.PI / 2, 0, rand(0, 6.28)));
       P.spin.push(new V3(rand(-6, 6), rand(-6, 6), rand(-6, 6)));
       P.color.push(new THREE.Color().setHSL(0.12, 0.1, rand(0.75, 0.95)));
@@ -701,9 +828,9 @@ export class World {
   zoneAt(x, z) {
     const out = { puddle: false, oil: false, gravel: false, pond: false, grass: false };
     for (const q of this.zones) if ((q.x - x) ** 2 + (q.z - z) ** 2 < q.r * q.r) out[q.type] = true;
-    if (inRect(x, z, GRAVEL)) out.gravel = true;
+    if (inRect(x, z, GRAVEL) || inRect(x, z, YARD, -1)) out.gravel = true;
     if (Math.hypot(x - POND.x, z - POND.z) < POND.r) out.pond = true;
-    else if (inRect(x, z, PARK)) out.grass = true;
+    else if (inPark(x, z)) out.grass = true;
     return out;
   }
 
@@ -820,7 +947,7 @@ export class World {
   // Fire / heat applied to the surroundings: browns grass, ignites paper, heats steel.
   heatArea(pos, r, amount) {
     const gr = this.grass;
-    if (inRect(pos.x, pos.z, PARK, r) && pos.y < r + 1) {
+    if (inPark(pos.x, pos.z, r) && pos.y < r + 1) {
       for (let i = 0; i < gr.N; i++) {
         const d2 = (gr.x[i] - pos.x) ** 2 + (gr.z[i] - pos.z) ** 2;
         if (d2 < r * r && gr.brown[i] < 1) {
@@ -893,7 +1020,7 @@ export class World {
       }
     }
     const gr = this.grass;
-    if (inRect(pos.x, pos.z, PARK, r) && pos.y < 3) {
+    if (inPark(pos.x, pos.z, r) && pos.y < 3) {
       const a = Math.atan2(vel.z, vel.x);
       for (let i = 0; i < gr.N; i++) {
         const d2 = (gr.x[i] - pos.x) ** 2 + (gr.z[i] - pos.z) ** 2;
@@ -933,7 +1060,7 @@ export class World {
       }
     }
     const gr = this.grass;
-    if (inRect(c.x, c.z, PARK, r)) {
+    if (inPark(c.x, c.z, r)) {
       for (let i = 0; i < gr.N; i++) {
         const dx = gr.x[i] - c.x, dz = gr.z[i] - c.z, d2 = dx * dx + dz * dz;
         if (d2 < r * r) { gr.tilt[i] = 1 - Math.sqrt(d2) / r; gr.tiltDir[i] = Math.atan2(dz, dx); gr.dirty.add(i); }

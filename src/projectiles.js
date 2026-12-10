@@ -16,6 +16,8 @@ export class Projectiles {
       shard: new THREE.OctahedronGeometry(0.16, 0).scale(0.7, 0.7, 3),
       missile: new THREE.ConeGeometry(0.18, 0.8, 8).rotateX(Math.PI / 2),
       oil: new THREE.SphereGeometry(0.34, 12, 8),
+      rock: new THREE.DodecahedronGeometry(0.5, 0),
+      bomb: new THREE.CapsuleGeometry(0.22, 0.6, 2, 8).rotateX(Math.PI / 2),
     };
     this.mat = {
       bullet: new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 2.2, 0.6) }),
@@ -25,6 +27,8 @@ export class Projectiles {
       shard: new THREE.MeshStandardMaterial({ color: 0x3fff8a, emissive: 0x1aa050, emissiveIntensity: 1.6, roughness: 0.05, flatShading: true, transparent: true, opacity: 0.9 }),
       missile: new THREE.MeshStandardMaterial({ color: 0x3a3c44, metalness: 0.7, roughness: 0.3, emissive: 0xff2d8a, emissiveIntensity: 0.6 }),
       oil: new THREE.MeshPhysicalMaterial({ color: 0x0a0a0c, metalness: 0.9, roughness: 0.15, clearcoat: 1, iridescence: 0.6, iridescenceIOR: 1.4 }),
+      rock: new THREE.MeshStandardMaterial({ color: 0x5a4a3a, roughness: 0.95, flatShading: true }),
+      bomb: new THREE.MeshStandardMaterial({ color: 0x2a2c33, metalness: 0.7, roughness: 0.35, emissive: 0xff2d8a, emissiveIntensity: 0.5 }),
     };
   }
 
@@ -39,9 +43,9 @@ export class Projectiles {
     }
     const p = {
       type, mesh, pos: pos.clone(), vel: vel.clone(), owner: o.owner || 'enemy', dmg: o.dmg ?? 6,
-      r: { bullet: 0.2, water: 0.3, fireball: 0.4, shard: 0.25, missile: 0.35, car: 1.6, tree: 2, ricochet: 0.2, oil: 0.35 }[type],
-      grav: { water: -9, car: -22, tree: -22, oil: -9 }[type] || 0, life: o.life ?? 4, car: o.car, tree: o.tree, spin: new V3(rand(-3, 3), rand(-2, 2), rand(-3, 3)),
-      source: o.source, dmgType: { bullet: 'bullet', water: 'water', missile: 'explosion', oil: 'explosion' }[type] || 'bullet',
+      r: { bullet: 0.2, water: 0.3, fireball: 0.4, shard: 0.25, missile: 0.35, car: 1.6, tree: 2, ricochet: 0.2, oil: 0.35, rock: 0.5, bomb: 0.4 }[type],
+      grav: { water: -9, car: -22, tree: -22, oil: -9, rock: -14, bomb: -20 }[type] || 0, life: o.life ?? 4, car: o.car, tree: o.tree, spin: new V3(rand(-3, 3), rand(-2, 2), rand(-3, 3)),
+      source: o.source, dmgType: { bullet: 'bullet', water: 'water', missile: 'explosion', oil: 'explosion', rock: 'explosion', bomb: 'explosion' }[type] || 'bullet',
       // multiplayer: target = the player a missile homes on; ghost = a copy of another player's
       // shot, shown here but harmless (their machine deals its damage)
       target: o.target, ghost: !!o.ghost,
@@ -99,6 +103,26 @@ export class Projectiles {
         if (G.player.center(_v).distanceTo(pos) < 4.5) G.player.hurt(16, 'explosion');
         G.crystals.list.forEach((c) => { if (c.solid && Math.hypot(c.x - pos.x, c.z - pos.z) < 4) G.crystals.damage(c, 30); });
         if (pos.y < 0.6) fx.decal('scorch', pos.x, pos.z, 3, 25);
+        G.audio.play('explode', 0.08);
+        break;
+      // the Undertow's chunks of road (they hurt round where they land, not only on a direct hit)
+      case 'rock':
+        fx.dust(pos, 12, 1.4, 0x6a5a44);
+        fx.debris(pos, 0x4a3c30, 8, 7);
+        G.audio.play('punch', 0.1);
+        if (pos.y < 0.6) {
+          fx.decal('crater', pos.x, pos.z, 2.2, 20);
+          if (!p.direct && G.player.center(_v).distanceTo(pos) < 3) G.player.hurt(p.dmg * 0.6, 'explosion');
+        }
+        break;
+      // the Overcast's bombs
+      case 'bomb':
+        fx.explosion(pos, 1.1);
+        fx.shake(0.3);
+        if (!p.direct && G.player.center(_v).distanceTo(pos) < 5.5) G.player.hurt(p.dmg, 'explosion');
+        G.crystals.list.forEach((c) => { if (c.solid && Math.hypot(c.x - pos.x, c.z - pos.z) < 4.5) G.crystals.damage(c, 35); });
+        W.smash(pos, 3);
+        if (pos.y < 0.6) fx.decal('crater', pos.x, pos.z, 3.5, 30);
         G.audio.play('explode', 0.08);
         break;
       case 'car': {
@@ -169,6 +193,7 @@ export class Projectiles {
         p.mesh.rotation.x += 7 * sdt;
         p.mesh.position.sub(_v.set(0, p.tree.top * 0.5, 0).applyEuler(p.mesh.rotation));
       }
+      else if (p.type === 'rock') { p.mesh.rotation.x += p.spin.x * sdt; p.mesh.rotation.y += p.spin.y * sdt; }
       else if (p.type !== 'water' && p.type !== 'fireball' && p.type !== 'oil') p.mesh.quaternion.setFromUnitVectors(FWD, _v2.copy(p.vel).normalize());
       if (p.type === 'fireball') {
         G.fx.emit('add', p.pos, { count: 2, color: 0xff7020, spread: 0.6, life: [0.15, 0.35], size: [0.3 * p.mesh.scale.x, 0.5 * p.mesh.scale.x], grow: 0.4, intensity: 2.4, colorVar: 0.4 });
@@ -203,12 +228,12 @@ export class Projectiles {
               G.fx.sparks(p.pos, 0xaaffcc, 6, 6);
             } else if (res === 'dodge') {
               // passes by
-            } else { this.impact(p); dead = true; }
+            } else { p.direct = true; this.impact(p); dead = true; }
           }
         }
       } else if (!dead && p.owner === 'player') {
         for (const e of E.list) {
-          if (e.dead || e.grabbed && (p.type === 'car' || p.type === 'tree')) continue;
+          if (e.dead || e.under || e.grabbed && (p.type === 'car' || p.type === 'tree')) continue;
           const c = E.center(e, _v);
           const rr = e.radius + p.r;
           if (c.distanceToSquared(p.pos) < rr * rr || (Math.hypot(c.x - p.pos.x, c.z - p.pos.z) < rr && Math.abs(c.y - p.pos.y) < e.height * 0.5 + p.r)) {

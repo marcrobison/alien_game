@@ -648,7 +648,7 @@ export class Multiplayer {
       list.push([e.id, e.type, r2(e.pos.x), r2(e.pos.y), r2(e.pos.z), r2(e.yaw), Math.ceil(e.hp), e.maxHp, flags,
         r2(e.stun), r2(e.trip), r2(e.tied), r2(e.burn), r2(e.lifted), r2(e.topple), r2(e.moving || 0), e.burst || 0, r2(e.cd),
         r2(e.charge || 0), r2(e.pulse || 0), r2(e.P.rear || 0), e.act?.kind || 0, r2(e.act?.t || 0),
-        e.grabbed ? e.holder ?? this.id : -1, r2(e.hitFlash)]);
+        e.grabbed ? e.holder ?? this.id : -1, r2(e.hitFlash), e.xs ? e.xs.map(r2) : 0]);
     }
     const el = G.hud.el;
     return { k: 'snap', t: r3(G.time), e: list, sc: G.score, wi: E.waves.i, rn: G.world.raining ? 1 : 0,
@@ -699,7 +699,7 @@ export class Multiplayer {
   applySnap(s) {
     const E = G.enemies, me = G.me, seen = new Set();
     for (const a of s.e) {
-      const [id, type, x, y, z, yaw, hp, mh, fl, stun, trip, tied, burn, lifted, topple, moving, burst, cd, charge, pulse, rear, ak, at, holder, hf] = a;
+      const [id, type, x, y, z, yaw, hp, mh, fl, stun, trip, tied, burn, lifted, topple, moving, burst, cd, charge, pulse, rear, ak, at, holder, hf, xs] = a;
       seen.add(id);
       let e = E.byId.get(id);
       if (!e) e = E.addReplica(type, id, x, y, z, yaw, mh);
@@ -716,6 +716,7 @@ export class Multiplayer {
       e.act = ak ? { kind: ak, t: at, jumped: !!(fl & 8) } : null;
       e.holder = holder >= 0 ? holder : null;
       e.hitFlash = Math.max(e.hitFlash, hf);
+      e.xs = Array.isArray(xs) ? xs : null; // (a boss's own state: the Undertow underground, the Overcast's searchlight)
       // two players grabbed the same robot: the host gave it to the other one
       if (me.held?.ref === e && holder >= 0 && holder !== this.id) { me.held = null; me.st.holding = null; }
     }
@@ -839,7 +840,7 @@ export class Multiplayer {
     if (this.coop) {
       return {
         title: won ? 'CITY SAVED' : 'TEAM WIPED OUT',
-        sub: won ? `Your team scrapped all three bosses on ${G.diff.name}. Team score: ${G.score.toLocaleString()}`
+        sub: won ? `Your team scrapped every boss on ${G.diff.name}. Team score: ${G.score.toLocaleString()}`
           : `Everyone was down at once on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Team score: ${G.score.toLocaleString()}`,
       };
     }
