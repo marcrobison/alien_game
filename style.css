@@ -82,7 +82,9 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 #scoreText { font-size: 26px; font-weight: 800; }
 #topright .sub { font-size: 11px; letter-spacing: .2em; opacity: .7; }
 
-#abilities { position: absolute; left: 20px; bottom: 20px; display: flex; gap: 8px; flex-wrap: wrap; max-width: 62vw; }
+#abilities { position: absolute; left: 162px; bottom: 20px; display: flex; gap: 8px; flex-wrap: wrap; max-width: calc(100vw - 162px - 230px);
+  transition: opacity .2s; }
+#hud.picking #abilities, #hud.picking #ult { opacity: .15; }
 .ab { position: relative; min-width: 96px; padding: 7px 10px 6px; background: var(--panel); border: 1px solid rgba(255,255,255,.18);
   border-radius: 8px; overflow: hidden; }
 .ab .k { font-size: 11px; font-weight: 800; color: var(--formc); letter-spacing: .08em; }
@@ -92,7 +94,7 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 .ab.active { border-color: var(--formc); box-shadow: 0 0 10px var(--formc); }
 
 /* ultimate meter (above the ability chips) */
-#ult { position: absolute; left: 20px; bottom: 82px; width: 300px; padding: 7px 12px 9px; background: var(--panel); transform-origin: 0 100%;
+#ult { position: absolute; left: 162px; bottom: 82px; width: 300px; padding: 7px 12px 9px; background: var(--panel); transform-origin: 0 100%;
   border: 1px solid rgba(255,255,255,.18); border-radius: 10px; transition: border-color .2s, box-shadow .2s, opacity .2s; }
 #ult .ultHead { display: flex; align-items: center; gap: 8px; font-weight: 800; letter-spacing: .16em; font-size: 13px; }
 #ult .ultK { padding: 0 6px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; color: var(--formc); }
@@ -108,7 +110,9 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 @keyframes ultPulse { 50% { transform: scale(1.04); } }
 @keyframes ultSheen { to { background-position: -200% 0; } }
 
-#watchWidget { position: absolute; right: 22px; bottom: 18px; width: 128px; text-align: center; transition: transform .2s; transform-origin: 50% 100%; }
+/* bottom left is "what you can do": the watch in the corner, the ultimate meter and ability chips
+   beside it (they step back while the dial is up, since it rises over them) */
+#watchWidget { position: absolute; left: 18px; bottom: 18px; width: 128px; text-align: center; transition: transform .2s; transform-origin: 50% 100%; }
 #watchWidget.up { transform: scale(1.28) translateY(-8px); }
 #watchSvg { width: 128px; height: 128px; color: var(--wc); filter: drop-shadow(0 0 6px var(--wc)); }
 .w-strap { fill: #1c1f21; stroke: #2c3134; stroke-width: 2; }
@@ -119,10 +123,22 @@ canvas#game { display: block; width: 100vw; height: 100vh; }
 .w-glass { fill: currentColor; }
 #watchLabel { margin-top: -4px; font-size: 12px; font-weight: 800; letter-spacing: .18em; color: var(--wc); text-shadow: 0 0 6px var(--wc), 0 1px 2px #000; }
 
-#selector { position: absolute; right: 8px; bottom: 168px; width: 420px; max-width: 94vw; text-align: center; overflow: visible; }
-#selector .holo-beam { position: absolute; right: 52px; bottom: -110px; width: 400px; height: 330px;
+/* minimap: the bottom-right corner to itself; M swaps in the whole city, growing up and left from it */
+#minimap { position: absolute; right: 22px; bottom: 20px; width: 180px; height: 180px; border-radius: 50%; overflow: hidden;
+  background: var(--panel); box-shadow: 0 0 0 2px rgba(57,255,122,.5), 0 0 16px rgba(57,255,122,.2), 0 3px 12px rgba(0,0,0,.6);
+  transition: opacity .2s, width .18s, height .18s, border-radius .18s; }
+#minimap.big { width: 340px; height: 340px; border-radius: 14px; }
+#minimap.off { opacity: 0; }
+#mmCanvas { display: block; width: 100%; height: 100%; }
+#mmKey { position: absolute; left: 50%; bottom: 7px; transform: translateX(-50%); padding: 0 4px; font-size: 9px; font-weight: 800;
+  letter-spacing: .1em; color: var(--green); background: rgba(0,0,0,.5); border: 1px solid rgba(57,255,122,.5); border-radius: 3px; opacity: .75; }
+@media (max-width: 1000px), (max-height: 640px) { #minimap { width: 140px; height: 140px; } }
+
+/* the dial's hologram rises from the watch in the bottom-left corner */
+#selector { position: absolute; left: 8px; bottom: 214px; width: 420px; max-width: 94vw; text-align: center; overflow: visible; }
+#selector .holo-beam { position: absolute; left: 52px; bottom: -156px; width: 400px; height: 376px;
   background: linear-gradient(0deg, rgba(57,255,122,.32), rgba(57,255,122,.06) 70%, transparent);
-  clip-path: polygon(84% 100%, 88% 100%, 100% 0, 0 0); animation: holo 0.12s steps(2) infinite; }
+  clip-path: polygon(12% 100%, 16% 100%, 100% 0, 0 0); animation: holo 0.12s steps(2) infinite; }
 @keyframes holo { 50% { opacity: .82; } }
 #selTrack { position: relative; height: 170px; overflow: hidden;
   -webkit-mask-image: linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent); mask-image: linear-gradient(90deg, transparent, #000 22%, #000 78%, transparent); }

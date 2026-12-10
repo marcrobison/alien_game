@@ -203,7 +203,7 @@ export class Cutscene {
       st.watchPose = 1;
       st.slam = drive * drive; // accelerates into the hit
       st.dialUp = t < IMPACT ? 1 : 1 - ss(IMPACT, IMPACT + 0.04, t);
-      st.sel = G.watch.sel; // the one he dialled (a malfunction can still give another)
+      st.sel = G.watch.sel; // the one he dialled
       st.intro = null;
       m.anim(st, rdt);
       const face = P.models.boy.watch.dial.getWorldPosition(_c);

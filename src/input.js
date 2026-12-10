@@ -29,7 +29,10 @@ export const Input = {
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     document.addEventListener('pointerlockchange', () => { this.locked = document.pointerLockElement === canvas; });
   },
-  lock() { try { const p = this.canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {} },
+  // ?nolock (automated playtests in an editor's preview pane): never grab the mouse, so the person
+  // at the computer keeps their cursor; the game then never pauses on losing it, and drag looks around
+  noLock: new URLSearchParams(location.search).has('nolock'),
+  lock() { if (this.noLock) return; try { const p = this.canvas.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {} },
   down(c) { return this.keys.has(c); },
   hit(c) { return this.pressed.has(c); },
   endFrame() {

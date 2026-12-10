@@ -30,8 +30,9 @@ function env(g, t, vol, attack, dur) {
 }
 
 export const Sfx = {
-  // ?mute in the URL (or setMuted(true)) silences everything, e.g. for automated tests.
-  muted: new URLSearchParams(location.search).has('mute'),
+  // ?mute in the URL (or setMuted(true)) silences everything, e.g. for automated tests. (?nolock,
+  // the automated-playtest switch, implies it: a test shouldn't make noise at the person working.)
+  muted: ['mute', 'nolock'].some((k) => new URLSearchParams(location.search).has(k)),
   setMuted(m) {
     this.muted = !!m;
     if (master) master.gain.value = this.muted ? 0 : 0.5;

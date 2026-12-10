@@ -699,6 +699,7 @@ export class Player {
     // ---- vertical & collisions (on a wall, updateCling has already put him where he hangs; in a
     // Quadbrute's fists, updateCarried puts him there; Cinderskull's tackle: updateTackle moves him;
     // in another Cinderskull's grip, updateGrip puts him where that machine says)
+    this.deck = null; // (collide says if he's standing on the Overcast: it carries him, Enemies.ocFrame)
     if (this.cgrab && (this.carried || this.thrown || this.cycHold)) this.cgEnd(); // (caught himself: his own move is off)
     if (this.cgrab?.move === 'tackle') this.updateTackle(dt);
     else if (this.carried?.grip) this.updateGrip(dt);
@@ -835,14 +836,25 @@ export class Player {
     const W = G.world, p = this.pos, from = Math.max(prevY, p.y), foot = this.radius * 0.6;
     // (within the same 1.2 m step-up that groundY allows, or it would land him first at full tilt)
     if (this.wallRun && p.y >= this.wallRun.b.h - 1.2) this.vault(this.wallRun.b, this.wallRun.nx, this.wallRun.nz);
-    let gy = W.groundY(p.x, p.z, from, foot);
+    let gy = this.floorY(p.x, p.z, from, foot);
     if (p.y <= gy) this.land(gy);
+    // the big bosses' bodies are solid too (the Undertow's coils, the Overcast's hull): before the
+    // buildings, so a shove off one can't put him through a wall
+    G.enemies.solidPush(p, this.radius, this.height, prevY, this.vel);
     const hit = W.resolveCircle(p, this.radius, G.crystals.colliders());
     if (hit && !this.dash) this.onWall(hit);
     if (this.cling) return;
-    gy = W.groundY(p.x, p.z, Math.max(from, p.y), foot); // (a push off a wall may have moved him)
+    gy = this.floorY(p.x, p.z, Math.max(from, p.y), foot); // (a push off a wall may have moved him)
     if (p.y <= gy) this.land(gy);
     else if (p.y > gy + 0.05) this.onGround = false;
+    this.deck = this.onGround ? this.floorDeck : null;
+  }
+  // what he stands on under (x, z): the street, a roof, or the top of the Overcast (this.floorDeck:
+  // that ship, or null)
+  floorY(x, z, y, m) {
+    const g = G.world.groundY(x, z, y, m), d = G.enemies.deckY(x, z, y);
+    this.floorDeck = d && d.y > g ? d.ship : null;
+    return this.floorDeck ? d.y : g;
   }
   land(gy) {
     // (a leap of his slams with all the speed he comes in at, down or along: a flat pounce hits as

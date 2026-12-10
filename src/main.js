@@ -20,6 +20,7 @@ import { Cutscene } from './cutscene.js';
 import { Ultimate } from './ultimate.js';
 import { SkyhookCut } from './skyhook.js';
 import { Combo } from './combo.js';
+import { Minimap } from './minimap.js';
 import { DIFFS, loadDifficulty, saveDifficulty } from './difficulty.js';
 import { Net } from './net.js';
 import { Multiplayer, KO_GOAL, SLOT_COLORS } from './mp.js';
@@ -69,7 +70,8 @@ const pmrem = new THREE.PMREMGenerator(renderer);
 }
 // haze matched to the horizon
 const HAZE = new THREE.Color(0xb59a8c);
-scene.fog = new THREE.FogExp2(HAZE, 0.0042);
+// (thin enough that the far side of the city still reads; the skyline ring past it melts away)
+scene.fog = new THREE.FogExp2(HAZE, 0.0036);
 
 const hemi = new THREE.HemisphereLight(0x9fb4e0, 0x3a3028, 0.15);
 scene.add(hemi);
@@ -109,6 +111,7 @@ G.cine = new Cutscene();
 G.ult = new Ultimate();
 G.skycut = new SkyhookCut();
 G.combo = Combo.init();
+G.minimap = Minimap.init(); // (after the world: it pre-renders the streets)
 G.diff = DIFFS[loadDifficulty()];
 Input.init(canvas);
 G.hud.setForm('Kid', FORMS.boy.color);
@@ -275,7 +278,7 @@ G.gameOver = (won, info = {}) => {
   $('over').classList.remove('hidden');
   $('pause').classList.add('hidden');
   let title = won ? 'CITY SAVED' : 'GAME OVER';
-  let sub = won ? `All three bosses are scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
+  let sub = won ? `Every boss is scrap on ${G.diff.name}. Final score: ${G.score.toLocaleString()}` : `The kid got knocked out on wave ${G.enemies.waves.i + 1} (${G.diff.name}). Score: ${G.score.toLocaleString()}`;
   if (G.mp) {
     if (info.lost) { title = 'DISCONNECTED'; sub = info.lost; }
     else {
@@ -456,6 +459,8 @@ function adapt(raw) {
 // 60 fps cap: high-refresh monitors would otherwise run the GPU flat out for frames nobody needs.
 const FRAME_MS = 1000 / 60;
 let lastFrame = 0;
+const hudEl = document.getElementById('hud');
+let hudPicking = false;
 // A moment of slow motion (Quadbrute's Skyhook): G.slowmo = { k, hold, ease } runs the game at k
 // for hold real seconds, then eases back to full speed over ease. Its strength, 1 while held
 // down to 0 as it ends, also pushes the camera in (updateCamera).
@@ -541,6 +546,10 @@ function frame(now = performance.now()) {
   const raw = clock.getDelta();
   adapt(raw);
   simulate(Math.min(raw, 0.05));
+  G.minimap.update();
+  // the watch's dial rises over the ability chips beside it: they step back while it's up
+  const picking = G.watch.state === 'selecting' || G.watch.state === 'slamming';
+  if (picking !== hudPicking) { hudPicking = picking; hudEl.classList.toggle('picking', picking); }
   const pp = G.player.pos;
   sun.position.copy(pp).add(SUN_OFF);
   sun.target.position.copy(pp);

@@ -3,3 +3,4 @@ node_modules/
 *.log
 # cutscene GIFs written by the ?capture tool through tools/devserver.py
 captures/
+__pycache__/
