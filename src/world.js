@@ -49,6 +49,7 @@ function twoSided(g) {
 }
 const inRect = (x, z, r, m = 0) => x >= r.minX - m && x <= r.maxX + m && z >= r.minZ - m && z <= r.maxZ + m;
 const nearRoad = (v) => ROADS.some((r) => Math.abs(v - r) < ROAD_HALF + 2);
+const _tv = new V3();
 
 export class World {
   constructor(scene) {
@@ -171,7 +172,7 @@ export class World {
       const key = m.material.uuid + (m.castShadow ? 's' : '') + (m.receiveShadow ? 'r' : '');
       if (!byMat.has(key)) byMat.set(key, { mat: m.material, cast: m.castShadow, recv: m.receiveShadow, geos: [], owners: [] });
       byMat.get(key).geos.push(g);
-      byMat.get(key).owners.push(m.userData.tree || null);
+      byMat.get(key).owners.push(m.userData.tree ? m : null);
     }
     for (const { mat, cast, recv, geos, owners } of byMat.values()) {
       const merged = mergeGeometries(geos, false);
@@ -183,7 +184,8 @@ export class World {
       let off = 0;
       geos.forEach((g, i) => {
         const n = g.attributes.position.count;
-        if (owners[i]) (owners[i].ranges = owners[i].ranges || []).push({ mesh, start: off, count: n });
+        const o = owners[i];
+        if (o) { const t = o.userData.tree; (t.ranges = t.ranges || []).push({ mesh, start: off, count: n, canopy: !!o.userData.canopy }); }
         off += n;
       });
     }
@@ -344,26 +346,37 @@ export class World {
       for (const [sx, sz] of [[1, -1], [-1, 1]]) {
         const x = rx + sx * (ROAD_HALF + 1.2), z = rz + sz * (ROAD_HALF + 1.2);
         if (inRect(x, z, PARK)) continue;
+        const part = this.poleProp(x, z, 'signal', 5.6, 7);
         const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 5.6, 8), metal);
-        pole.position.set(x, 2.8, z); pole.castShadow = true; this.addStatic(pole);
+        pole.position.set(x, 2.8, z); pole.castShadow = true; part(pole);
         // mast arm over the road along x
         const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 5, 6).rotateZ(Math.PI / 2), metal);
-        arm.position.set(x - sx * 2.5, 5.4, z); arm.castShadow = true; this.addStatic(arm);
+        arm.position.set(x - sx * 2.5, 5.4, z); arm.castShadow = true; part(arm);
         for (const [hx, hz, ry] of [[x - sx * 4.6, z, sz > 0 ? 0 : Math.PI], [x, z - sz * 0.35, sz > 0 ? Math.PI : 0]]) {
           const hy = hx === x ? 3.4 : 4.6;
           const box = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.2, 0.36), dark);
-          box.position.set(hx, hy, hz); box.rotation.y = ry; box.castShadow = true; this.addStatic(box);
+          box.position.set(hx, hy, hz); box.rotation.y = ry; box.castShadow = true; part(box);
           const nz = Math.cos(ry), nx = Math.sin(ry);
           const lit = Math.random() < 0.5;
           for (const [dy, m] of [[0.36, lit ? red : dark], [-0.36, lit ? dark : green]]) {
             const l = new THREE.Mesh(new THREE.CircleGeometry(0.12, 12), m);
             l.position.set(hx + nx * 0.19, hy + dy, hz + nz * 0.19); l.rotation.y = ry;
-            this.addStatic(l);
+            part(l);
           }
         }
       }
     }
   }
+
+  // A street lamp or a traffic light Quadbrute can rip up and wield like a tree: it goes into
+  // this.trees (a thin circle collider of kind 'tree', so it's treated like one everywhere) with
+  // prop saying what it really is. Returns part(mesh), which bakes a mesh in as one of its pieces.
+  poleProp(x, z, prop, h, hp) {
+    const t = { x, z, r: 0.2, h, kind: 'tree', prop, parts: [], hp, top: h * 0.85, crown: 0.4 };
+    this.trees.push(t);
+    return (m) => { m.userData.tree = t; t.parts.push(m); this.addStatic(m); };
+  }
+  propName(t) { return { tree: 'tree', lamp: 'lamp post', signal: 'traffic light' }[t.prop || 'tree']; }
 
   addAlleyStuff(a, b, c, d) {
     // empty lot: a burning dumpster sometimes, or crates
@@ -409,7 +422,7 @@ export class World {
     const addTree = (x, z) => {
       // the tree's meshes are baked into the static batch like any prop; tree.parts keeps the
       // originals so uproot() can rebuild it as a live object (see mergeStatic / uproot)
-      const tree = { x, z, r: 0.5, h: 5, kind: 'tree', parts: [], hp: 6 };
+      const tree = { x, z, r: 0.5, h: 5, kind: 'tree', prop: 'tree', parts: [], hp: 6 };
       const part = (m) => { m.userData.tree = tree; tree.parts.push(m); this.addStatic(m); };
       const th = rand(2.6, 3.4), sc = rand(0.85, 1.2);
       const t = new THREE.Mesh(new THREE.CylinderGeometry(0.16 * sc, 0.3 * sc, th, 8, 1).translate(0, th / 2, 0), trunkMat);
@@ -434,6 +447,7 @@ export class World {
       }
       const canopy = new THREE.Mesh(mergeGeometries(cards), pick(leafMats));
       canopy.position.set(x, cy, z); canopy.castShadow = true; canopy.receiveShadow = true;
+      canopy.userData.canopy = true; // (burns away: see charTree)
       part(canopy);
       tree.top = cy; tree.crown = R;
       this.trees.push(tree);
@@ -504,8 +518,9 @@ export class World {
       if (ROADS.some((q) => Math.abs(t - q) < 12)) continue;
       for (const [x, z] of [[r + ROAD_HALF + 1, t], [t, r - ROAD_HALF - 1]]) {
         if (inRect(x, z, PARK, 1)) continue;
-        const p = new THREE.Mesh(poleGeo, poleMat); p.position.set(x, 3, z); p.castShadow = true; this.addStatic(p);
-        const h = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.18, 0.5), lampMat); h.position.set(x, 6.05, z); this.addStatic(h);
+        const part = this.poleProp(x, z, 'lamp', 6.1, 5);
+        const p = new THREE.Mesh(poleGeo, poleMat); p.position.set(x, 3, z); p.castShadow = true; part(p);
+        const h = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.18, 0.5), lampMat); h.position.set(x, 6.05, z); part(h);
       }
     }
 
@@ -990,18 +1005,16 @@ export class World {
   // from its original meshes as one live group, pivoting at the base of the trunk.
   uproot(t) {
     if (t.group) { t.state = 'held'; t.group.scale.setScalar(1); return t.group; }
-    for (const r of t.ranges) {
-      const pos = r.mesh.geometry.attributes.position;
-      for (let i = r.start; i < r.start + r.count; i++) pos.setXYZ(i, t.x, -60, t.z);
-      pos.needsUpdate = true;
-    }
+    for (const r of t.ranges) this.collapse(t, r);
     const g = new THREE.Group();
     g.position.set(t.x, 0, t.z);
     for (const m of t.parts) {
+      if (t.burnt && m.userData.canopy) continue; // (its leaves already burnt away)
       const c = new THREE.Mesh(m.geometry, m.material);
       c.position.copy(m.position).sub(g.position);
       c.quaternion.copy(m.quaternion);
       c.castShadow = true; c.receiveShadow = m.receiveShadow;
+      c.userData.canopy = m.userData.canopy;
       g.add(c);
     }
     this.scene.add(g);
@@ -1009,35 +1022,107 @@ export class World {
     t.group = g; t.state = 'held';
     this.loose.push(t);
     const base = new V3(t.x, 0.2, t.z);
-    G.fx.dust(base, 18, 1.6, 0x5a4a36);
-    G.fx.emit('norm', base, { add: false, count: 16, color: 0x4a3a28, spread: 5, up: 5, life: [0.5, 1], size: [0.1, 0.24], grav: -20, drag: 0.4 });
-    G.fx.decal('crater', t.x, t.z, 2.2, 40);
+    if (t.prop === 'tree') {
+      G.fx.dust(base, 18, 1.6, 0x5a4a36);
+      G.fx.emit('norm', base, { add: false, count: 16, color: 0x4a3a28, spread: 5, up: 5, life: [0.5, 1], size: [0.1, 0.24], grav: -20, drag: 0.4 });
+      G.fx.decal('crater', t.x, t.z, 2.2, 40);
+    } else {
+      // wrenched off its bolts: chunks of sidewalk and a shower of sparks from the wiring
+      G.fx.dust(base, 12, 1.2, 0x8a8680);
+      G.fx.emit('norm', base, { add: false, count: 12, color: 0x9a968e, spread: 4, up: 4, life: [0.4, 0.8], size: [0.08, 0.18], grav: -20, drag: 0.4 });
+      G.fx.sparks(base.setY(0.6), 0xffd080, 18, 8);
+      G.fx.decal('crater', t.x, t.z, 1.4, 40);
+      G.audio.play('hit');
+    }
     return g;
+  }
+  // drop a piece of a baked prop out of the static batch (out of sight under the street)
+  collapse(t, r) {
+    const pos = r.mesh.geometry.attributes.position;
+    for (let i = r.start; i < r.start + r.count; i++) pos.setXYZ(i, t.x, -60, t.z);
+    pos.needsUpdate = true;
   }
 
   leafBurst(pos, n = 30) {
     G.fx.emit('norm', pos, { add: false, count: n, color: 0x5a7a34, spread: 7, up: 4, life: [0.8, 1.6], size: [0.12, 0.26], grav: -6, drag: 1.4, colorVar: 0.25 });
   }
+  // what flies off a wielded prop when it hits something: leaves (ash once it's burnt) or sparks
+  propBurst(t, pos, n = 30) {
+    if (t.prop !== 'tree') { G.fx.sparks(pos, 0xffd080, Math.round(n * 0.6), 9); return; }
+    if (!t.burnt) { this.leafBurst(pos, n); return; }
+    G.fx.emit('norm', pos, { add: false, count: n, color: 0x2a2624, spread: 6, up: 4, life: [0.8, 1.6], size: [0.1, 0.22], grav: -5, drag: 1.4, colorVar: 0.2 });
+  }
 
-  // A thrown (or dropped) tree comes to rest lying along `yaw`, its crown propped on the ground.
-  // It can be picked up again until it has taken too many blows, then it splinters.
+  // A thrown (or dropped) tree comes to rest lying along `yaw`, its crown propped on the ground
+  // (a pole lies flat). It can be picked up again until it has taken too many blows, then it
+  // splinters (a pole snaps apart).
   fell(t, pos, yaw) {
     if (t.hp <= 0) { this.splinter(t, pos); return; }
     const g = t.group;
     g.position.set(pos.x, 0.15, pos.z);
     this.resolveCircle(g.position, 1);
-    g.rotation.set(Math.PI / 2 - 0.42, yaw, 0, 'YXZ');
+    g.rotation.set(Math.PI / 2 - (t.prop === 'tree' && !t.burnt ? 0.42 : 0.03), yaw, 0, 'YXZ');
     t.state = 'felled'; t.life = 16;
   }
   splinter(t, pos = t.group.position) {
     const c = pos.clone().setY(Math.max(pos.y, 1));
-    this.leafBurst(c, 50);
-    G.fx.emit('norm', c, { add: false, count: 26, color: 0x5a4430, spread: 9, up: 6, life: [0.6, 1.2], size: [0.12, 0.32], grav: -22, drag: 0.3 });
-    G.fx.dust(c.setY(0.3), 14, 2, 0x6a5a44);
-    G.audio.play('crack');
+    if (t.prop === 'tree') {
+      this.propBurst(t, c, 50);
+      G.fx.emit('norm', c, { add: false, count: 26, color: t.burnt ? 0x1e1a18 : 0x5a4430, spread: 9, up: 6, life: [0.6, 1.2], size: [0.12, 0.32], grav: -22, drag: 0.3 });
+      G.fx.dust(c.setY(0.3), 14, 2, 0x6a5a44);
+      G.audio.play('crack');
+    } else {
+      G.fx.sparks(c, 0xffd080, 30, 12);
+      G.fx.debris(c, 0x3a3e42, 14, 9);
+      G.audio.play('hit'); G.audio.play('glass');
+    }
     t.state = 'gone';
     this.scene.remove(t.group);
     this.loose.splice(this.loose.indexOf(t), 1);
+  }
+
+  // ------------------------------------------------------------------ burning trees
+  // Trees Cinderskull can set alight: standing ones and loose ones (held, flying or felled)
+  // that haven't burnt yet. Lamp posts and traffic lights don't burn.
+  flammableTrees() {
+    const ok = (t) => t.prop === 'tree' && !t.fire && !t.burnt && t.state !== 'gone';
+    return this.trees.filter(ok).concat(this.loose.filter(ok));
+  }
+  // the middle of a tree's crown, wherever the tree is (standing, or in someone's fists)
+  crownPos(t, out = new V3()) {
+    if (t.group) { t.group.updateMatrixWorld(true); return t.group.localToWorld(out.set(0, t.top, 0)); }
+    return out.set(t.x, t.top, t.z);
+  }
+  // a tree catches fire like a car does: it burns for a while, then its leaves are gone (charTree)
+  igniteTree(t) {
+    if (t.prop !== 'tree' || t.fire || t.burnt || t.state === 'gone') return;
+    t.fire = this.addFire(this.crownPos(t), 1, (t.crown || 2) + 0.6, null);
+    t.fire.tree = t;
+    t.fire.burnOut = rand(9, 12);
+    G.audio.play('ignite');
+  }
+  // every tree within r of pos (counted to the edge of its crown, or to a standing one's trunk)
+  // catches fire
+  igniteTreesNear(pos, r) {
+    for (const t of this.flammableTrees()) {
+      const crown = this.crownPos(t, _tv).distanceTo(pos) < r + (t.crown || 2);
+      const trunk = !t.group && Math.hypot(t.x - pos.x, t.z - pos.z) < r + 0.5 && pos.y < t.top + 1;
+      if (crown || trunk) this.igniteTree(t);
+    }
+  }
+  // burnt out: the leaves are gone, leaving a bare, brittle trunk and branches
+  charTree(t) {
+    t.fire = null;
+    if (t.state === 'gone' || t.burnt) return;
+    const c = this.crownPos(t, new V3());
+    t.burnt = true;
+    t.hp = Math.min(t.hp, 3);
+    if (t.group) { for (const m of [...t.group.children]) if (m.userData.canopy) t.group.remove(m); }
+    else for (const r of t.ranges) if (r.canopy) this.collapse(t, r);
+    G.fx.emit('norm', c, { add: false, count: 40, color: 0x2a2624, spread: 6, up: 2, life: [1, 2], size: [0.1, 0.24], grav: -4, drag: 1.6, colorVar: 0.2 });
+    G.fx.emit('add', c, { count: 24, color: 0xff7a20, spread: 4, up: 3, life: [0.4, 0.9], size: [0.06, 0.14], intensity: 2.4, drag: 1 });
+    G.fx.smoke(c, 6, 0x2a2624, 2);
+    if (!t.group) G.fx.decal('scorch', t.x, t.z, 3.4, 40);
   }
 
   // ------------------------------------------------------------------ update
@@ -1056,16 +1141,30 @@ export class World {
       const f = this.fires[i];
       f.t += dt;
       if (f.burnOut && f.t > f.burnOut) f.intensity -= dt * 0.5; // burning oil runs out
+      // a burning tree's fire stays in its crown, wherever the tree goes
+      if (f.tree) { if (f.tree.state === 'gone') f.intensity = 0; else this.crownPos(f.tree, f.pos); }
       if (f.intensity <= 0.02) {
         fx.smoke(new V3(f.pos.x, f.pos.y + f.yOff + 0.5, f.pos.z), 6);
         if (f.car) f.car.fire = null;
+        if (f.tree) this.charTree(f.tree);
         this.fires.splice(i, 1);
         continue;
       }
       const p = new V3(f.pos.x, f.pos.y + f.yOff, f.pos.z);
-      if (Math.random() < 0.9) fx.fire(p, 0.6 + f.intensity * 0.8, 1 + Math.round(f.intensity * 2));
-      if (Math.random() < 0.15) fx.smoke(p.clone().setY(p.y + 1.5), 1, 0x2a2624, 1.4);
-      // burning hurts robots standing in it
+      if (!f.tree) { if (Math.random() < 0.9) fx.fire(p, 0.6 + f.intensity * 0.8, 1 + Math.round(f.intensity * 2)); }
+      else {
+        // flames licking all over the outside of the crown (inside it the leaves would hide
+        // them) and roaring up off the top
+        const R = (f.tree.crown || 2) * 0.95;
+        for (let k = 0; k < 3; k++) {
+          const u = rand(-0.4, 1), a = rand(0, 6.283), s = Math.sqrt(1 - u * u);
+          fx.fire(_tv.set(p.x + Math.cos(a) * s * R, p.y + u * R * 0.8, p.z + Math.sin(a) * s * R), 0.5 + f.intensity * 0.6, 1);
+        }
+        if (Math.random() < 0.9) fx.fire(_tv.set(p.x, p.y + R * 0.7, p.z), 0.9 + f.intensity, 2);
+      }
+      if (Math.random() < (f.tree ? 0.3 : 0.15)) fx.smoke(p.clone().setY(p.y + 1.5), 1, 0x2a2624, 1.4);
+      // burning hurts robots standing in it (under a burning tree: in the embers falling from it)
+      if (f.tree) p.y = Math.max(p.y - 3, 1);
       if (Math.random() < dt * 4) G.enemies?.aoe(p, f.radius, 3 * f.intensity, { burn: 1, silent: true });
     }
     // barriers (heat glow, melting, flying debris)

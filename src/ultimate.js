@@ -728,6 +728,7 @@ function supernova(P, c) {
   W.heatArea(g, 22, 1);
   for (const b of W.barriers) if (b.state === 'solid' && flatDist(b.pos, g) < 22) W.heatBarrier(b, 1);
   for (const car of W.cars) if (car.state === 'parked' && flatDist(car.pos, g) < 22) W.igniteCar(car);
+  W.igniteTreesNear(g, 22);
   W.glassShatter(g, 40);
   W.blast(g, 40, 40);
 }

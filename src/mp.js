@@ -38,7 +38,7 @@ const SPAWN_VS = [[0, 22], [0, -22], [22, 0], [-22, 0]];
 // own sparks) isn't recorded twice: only the outermost call is.
 const CAPTURE = {
   fx: ['emit', 'sparks', 'smoke', 'fire', 'water', 'steam', 'dust', 'debris', 'explosion', 'decal', 'ring', 'beam', 'burst', 'light'],
-  world: ['heatArea', 'heatBarrier', 'smash', 'hitHydrants', 'wind', 'blast', 'vortex', 'glassShatter', 'uproot', 'leafBurst', 'fell', 'splinter', 'addZone', 'igniteCar', 'wreckCar', 'evaporate'],
+  world: ['heatArea', 'heatBarrier', 'smash', 'hitHydrants', 'wind', 'blast', 'vortex', 'glassShatter', 'uproot', 'leafBurst', 'fell', 'splinter', 'addZone', 'igniteCar', 'igniteTree', 'wreckCar', 'evaporate'],
   crystals: ['wall', 'cage', 'spikes', 'pillar'],
   audio: ['play'],
   proj: ['spawn'],

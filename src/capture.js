@@ -239,7 +239,7 @@ const key = async (code, gap) => { Input.pressed.add(code); await waitG(gap); };
 // a tree out in the open: no building within 12 m, the pond and its fountain out of the shot,
 // and no other canopy behind it for the chase camera to get stuck in
 function treeSpot() {
-  const ts = G.world.trees.filter((t) => t.parts);
+  const ts = G.world.trees.filter((t) => t.prop === 'tree');
   const open = (t) => [[0, 10], [-8, 4], [8, 4], [-10, -6], [10, -6], [0, -12], [-6, 12], [6, 12]].every(([dx, dz]) => !G.world.pointInBuilding({ x: t.x + dx, y: 1, z: t.z + dz }));
   const ok = ts.filter((t) => Math.abs(t.x) < 70 && Math.abs(t.z) < 70 && open(t) && Math.hypot(t.x - POND.x, t.z + 6 - POND.z) > POND.r + 10 &&
     !ts.some((o) => o !== t && Math.abs(o.x - t.x) < 5 && o.z > t.z - 1 && o.z < t.z + 16));

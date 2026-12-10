@@ -70,6 +70,7 @@ export class Projectiles {
         W.hitHydrants(pos, 1.2);
         for (const b of W.barriers) if (b.state === 'solid' && Math.hypot(b.pos.x - pos.x, b.pos.z - pos.z) < 3) W.heatBarrier(b, 0.3);
         for (const c of W.cars) if (c.state === 'parked' && Math.hypot(c.pos.x - pos.x, c.pos.z - pos.z) < 3 && pos.y < 2.5) W.igniteCar(c);
+        W.igniteTreesNear(pos, 1.5 * Math.max(1, s));
         if (pos.y < 0.6) fx.decal('scorch', pos.x, pos.z, 2.4 * Math.max(1, s), 25);
         G.audio.play('explode', 0.08);
         if (s > 1.4) fx.shake(0.45); // a combo METEOR
@@ -125,10 +126,12 @@ export class Projectiles {
       }
       case 'tree': {
         // a whole tree crashing down: a wide sweep that flattens robots and sheds leaves everywhere
+        // (a burning one sets them alight too)
         const t = p.tree, g = pos.clone().setY(Math.max(pos.y, 0.3));
-        E.aoe(g.clone().setY(g.y + 1), 5.5, p.dmg, { knock: 18, up: 9, stun: 1.2 });
+        E.aoe(g.clone().setY(g.y + 1), 5.5, p.dmg, { knock: 18, up: 9, stun: 1.2, burn: t.fire ? 3 : 0 });
         W.smash(g, 3);
-        W.leafBurst(g.clone().setY(g.y + 2), 45);
+        W.propBurst(t, g.clone().setY(g.y + 2), 45);
+        if (t.fire) { fx.emit('add', g.clone().setY(g.y + 1), { count: 50, color: 0xff7a20, spread: 9, up: 5, life: [0.3, 0.8], size: [0.3, 0.7], intensity: 2.4, drag: 1.2 }); W.heatArea(g, 5, 1); fx.decal('scorch', g.x, g.z, 5, 30); }
         fx.dust(g, 22, 2.4, 0x6a5a44);
         fx.ring(g, 0xd8c8a0, 1, 7, 0.45, { intensity: 0.8 });
         fx.shake(0.6);
@@ -222,6 +225,15 @@ export class Projectiles {
               if (p.type === 'fireball') W.igniteCar(c);
               this.impact(p); dead = true; break;
             }
+          }
+        }
+        // a fireball into a tree's crown sets it alight
+        if (!dead && p.type === 'fireball') {
+          for (const t of W.flammableTrees()) {
+            const R = t.crown || 2;
+            if (t.state === 'held' || W.crownPos(t, _v3).distanceToSquared(p.pos) > R * R) continue;
+            W.igniteTree(t);
+            this.impact(p); dead = true; break;
           }
         }
         if (!dead && p.pos.y < 2) {

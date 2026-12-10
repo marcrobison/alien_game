@@ -820,7 +820,7 @@ export class Player {
         if (this.plunge) return 'PLUNGING — the farther he falls, the harder he hits';
         const h = this.held;
         if (!h) return '';
-        if (h.kind === 'tree') return `Wielding a tree (${'|'.repeat(Math.max(h.ref.hp, 0))}) — LMB to swing, E to throw`;
+        if (h.kind === 'tree') return `Wielding a ${h.ref.fire ? 'burning ' : h.ref.burnt ? 'charred ' : ''}${G.world.propName(h.ref)} (${'|'.repeat(Math.max(h.ref.hp, 0))}) — LMB to swing, E to throw`;
         return h.kind === 'car' ? 'Holding a car — E to throw' : 'Holding a robot — LMB to pound it, E to throw';
       }
       default: return this.hp < 40 ? '<span style="color:#ff7a7a">Hurt — find cover!</span>' : '';
@@ -2381,6 +2381,7 @@ export class Player {
     G.hud.flash('#ffd0a0', 0.15, 0.2); // (light: the cinematic that follows should be seen)
     W.smash(c, 3); W.glassShatter(c, 16); W.blast(c, 14, 20); W.heatArea(q, 6, 1);
     for (const car of W.cars) if ((car.state === 'parked' || car === hit?.ref) && Math.hypot(car.pos.x - c.x, car.pos.z - c.z) < 5.5) W.igniteCar(car);
+    W.igniteTreesNear(c, 5.5);
     if (hit?.kind === 'car' && hit.ref.state === 'parked') W.wreckCar(hit.ref);
     E.aoe(c, 6, 45, { knock: 16, up: 8, burn: 3, exclude: e });
     G.audio.play('explode'); G.audio.play('hellfire'); G.audio.play('land');
@@ -2828,6 +2829,12 @@ export class Player {
             if (car.state !== 'parked' || car.fire) continue;
             if (pointSegDist(_v.set(car.pos.x, 0.8, car.pos.z), src, end) < 2) { car.heat = (car.heat || 0) + dt; if (car.heat > 1.2) G.world.igniteCar(car); }
           }
+          // trees catch the same way: the ray through the crown, or held on the trunk
+          for (const t of G.world.flammableTrees()) {
+            const cr = G.world.crownPos(t, _v);
+            const onTrunk = !t.group && pointSegDist(_v2.set(t.x, 1.5, t.z), src, end) < 1.2;
+            if (onTrunk || pointSegDist(cr, src, end) < (t.crown || 2)) { t.heat = (t.heat || 0) + dt; if (t.heat > 1) G.world.igniteTree(t); }
+          }
           G.world.heatArea(end, 1.4, dt * 2);
           if (Math.random() < 0.7) fx.sparks(end, 0xffa040, 2, 4);
           if (Math.random() < 0.3 && end.y < 0.3) fx.decal('scorch', end.x, end.z, 1, 8);
@@ -2857,6 +2864,7 @@ export class Player {
           G.world.heatArea(this.pos, 8, 1);
           G.world.hitHydrants(this.pos, 3);
           for (const car of G.world.cars) if (car.state === 'parked' && Math.hypot(car.pos.x - this.pos.x, car.pos.z - this.pos.z) < 7) G.world.igniteCar(car);
+          G.world.igniteTreesNear(c, 7);
           fx.shake(0.6);
           G.audio.play('fireball'); G.audio.play('explode');
         }
@@ -2974,7 +2982,8 @@ export class Player {
           this.cool('grab');
           if (this.held) this.throwHeld();
           else {
-            // small robots (no bosses, no fliers), cars and trees: grab whichever is closest in front
+            // small robots (no bosses, no fliers), cars, and trees, lamp posts and traffic lights
+            // (all in world.trees): grab whichever is closest in front
             const front = this.pos.clone().addScaledVector(this.facingDir(_v), 2.2);
             const flat = (x, z) => Math.hypot(x - front.x, z - front.z);
             const cands = [];
@@ -2992,7 +3001,8 @@ export class Player {
               st.holding = 'tree';
               G.audio.play('grab'); G.audio.play('crack');
               G.fx.shake(0.35);
-              G.hud.toast('Uprooted a tree! LMB to swing it, E to throw.', 1.8);
+              const what = G.world.propName(tree);
+              G.hud.toast(`${what === 'tree' ? 'Uprooted a tree' : `Ripped up a ${what}`}! LMB to swing it, E to throw.`, 1.8);
             } else if (pick === 'enemy') {
               this.held = { kind: 'enemy', ref: en };
               E.grab(en);
@@ -3192,9 +3202,10 @@ export class Player {
     g.updateMatrixWorld(true);
     const c = g.localToWorld(new V3(0, t.top * 0.85, 0));
     c.y = G.world.groundY(c.x, c.z, this.pos.y + 1);
-    const n = G.enemies.aoe(c.clone().setY(c.y + 1), fin ? 5 : 3.4, fin ? 70 : 40, fin ? { knock: 22, up: 12, stun: 1.2 } : { knock: 16, up: 6, stun: 0.4 });
+    const n = G.enemies.aoe(c.clone().setY(c.y + 1), fin ? 5 : 3.4, fin ? 70 : 40, { ...(fin ? { knock: 22, up: 12, stun: 1.2 } : { knock: 16, up: 6, stun: 0.4 }), burn: t.fire ? 2 : 0 });
     G.world.smash(c.clone().setY(c.y + 0.4), fin ? 3 : 1.8);
-    G.world.leafBurst(c.clone().setY(c.y + 1.5), fin ? 50 : 22);
+    G.world.propBurst(t, c.clone().setY(c.y + 1.5), fin ? 50 : 22);
+    if (t.fire) { G.fx.emit('add', c.clone().setY(c.y + 1), { count: fin ? 40 : 18, color: 0xff7a20, spread: 7, up: 4, life: [0.3, 0.7], size: [0.2, 0.5], intensity: 2.4, drag: 1.4 }); G.world.heatArea(c, fin ? 4 : 2.5, 0.8); }
     G.fx.dust(c.clone().setY(c.y + 0.2), fin ? 22 : 10, fin ? 2.4 : 1.5, 0x6a5a44);
     if (fin) { G.fx.decal('crater', c.x, c.z, 4.5, 30, undefined, 1, { y: c.y }); G.fx.ring(c.clone().setY(c.y + 0.3), 0xd8c8a0, 1, 7, 0.45, { intensity: 1 }); }
     G.fx.shake(fin ? 0.7 : 0.35);
@@ -3205,7 +3216,7 @@ export class Player {
     if (t.hp <= 0) {
       G.world.splinter(t, c);
       this.held = null; this.st.holding = null;
-      G.hud.toast('The tree splinters apart!', 1.2);
+      G.hud.toast(t.prop === 'tree' ? 'The tree splinters apart!' : `The ${G.world.propName(t)} snaps apart!`, 1.2);
     }
   }
 
